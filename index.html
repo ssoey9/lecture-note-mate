@@ -74,6 +74,9 @@
   #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #1d1d1f; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   #toast.show { opacity: .95; }
   #warn { display: none; background: #fdecec; color: var(--danger); padding: 8px 18px; font-size: 13px; border-bottom: 1px solid #f3c9c9; }
+  .diag { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--sub); margin-left:8px; }
+  .meter { width:60px; height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
+  .meter i { display:block; height:100%; width:0; background:var(--memo); transition:width .15s; }
 </style>
 </head>
 <body>
@@ -87,6 +90,7 @@
   <button class="primary" id="btnStart">● 받아쓰기 시작</button>
   <button id="btnPause" disabled>일시정지</button>
   <span class="status"><span class="dot" id="dot"></span><span id="statusText">대기 중</span> · <span id="clock">00:00</span></span>
+  <span class="diag" id="diag" title="마이크에 들어오는 소리 크기와 음성 인식 상태"><span class="meter"><i id="lvl"></i></span><span id="srState">마이크 꺼짐</span></span>
   <span class="spacer"></span>
   <button id="btnCopy" title="노션에 붙여넣기 좋은 형식으로 복사">노션용 복사</button>
   <button id="btnSave" title="다운로드 폴더에 .md 파일로 저장">수업 끝 · 저장</button>
@@ -251,6 +255,7 @@
       $('interim').textContent = interim;
     };
     r.onerror = (e) => {
+      srState('오류: ' + e.error);
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         warn('마이크 권한이 막혀 있어요. 주소창 왼쪽 아이콘에서 마이크를 "허용"으로 바꾼 뒤 다시 시작해 주세요.');
         stopAll();
@@ -266,8 +271,32 @@
       $('interim').textContent = '';
       if (running && !paused) { setTimeout(() => { if (running && !paused) { try { r.start(); } catch (err) {} } }, 250); }
     };
-    r.onstart = () => warn('');
+    r.onstart = () => { warn(''); srState('듣는 중'); };
+    r.onspeechstart = () => srState('말소리 감지');
     return r;
+  }
+
+  function srState(t) { $('srState').textContent = t; }
+  let meterStream = null, meterCtx = null, meterTimer = null;
+  async function startMeter() {
+    try {
+      meterStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      meterCtx = new AudioContext();
+      const an = meterCtx.createAnalyser(); an.fftSize = 512;
+      meterCtx.createMediaStreamSource(meterStream).connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      meterTimer = setInterval(() => {
+        an.getByteTimeDomainData(buf);
+        let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+        $('lvl').style.width = Math.min(100, peak / 64 * 100) + '%';
+      }, 150);
+    } catch (e) { srState('마이크 열기 실패: ' + e.name); }
+  }
+  function stopMeter() {
+    clearInterval(meterTimer); $('lvl').style.width = '0';
+    if (meterStream) meterStream.getTracks().forEach(t => t.stop());
+    if (meterCtx) meterCtx.close();
+    meterStream = meterCtx = null;
   }
 
   function addSpeech(text) {
@@ -282,11 +311,13 @@
     recog = makeRecog();
     try { recog.start(); } catch (e) {}
     timer = setInterval(() => { tick(); }, 500);
+    startMeter();
     setStatus();
   }
   function stopAll() {
     if (running && !paused) state.elapsed += (Date.now() - startedAt) / 1000;
     running = false; paused = false;
+    stopMeter(); srState('마이크 꺼짐');
     if (recog) { try { recog.stop(); } catch (e) {} }
     clearInterval(timer); tick(); setStatus(); save();
   }
