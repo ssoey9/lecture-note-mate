@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>강의 필기 메이트</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<style>
+  :root {
+    --bg: #f7f6f3; --card: #ffffff; --ink: #1d1d1f; --sub: #6b6b70; --line: #e5e4df;
+    --accent: #2f6fed; --accent-soft: #e8f0fe; --star: #e5a100; --star-soft: #fdf3d8;
+    --memo: #1e9e5a; --memo-soft: #e4f4ea; --danger: #d64545;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font-family: Pretendard, -apple-system, "Malgun Gothic", sans-serif; background: var(--bg); color: var(--ink); font-size: 15px; display: flex; flex-direction: column; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 7px 12px; }
+  button:hover { border-color: #c9c8c2; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=text] { font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--card); color: var(--ink); }
+  input[type=text]:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 18px; background: var(--card); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; white-space: nowrap; }
+  #title { width: 260px; }
+  #date { width: 120px; }
+  .status { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--sub); margin-left: 4px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #bbb; }
+  .dot.on { background: var(--danger); animation: pulse 1.2s infinite; }
+  .dot.paused { background: var(--star); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .spacer { flex: 1; }
+
+  main { flex: 1; display: grid; grid-template-columns: 1.15fr 1fr; gap: 14px; padding: 14px 18px; min-height: 0; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; }
+  .panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 14px; }
+  .panel-head .hint { font-weight: 400; color: var(--sub); font-size: 12px; }
+
+  #transcript { flex: 1; overflow-y: auto; padding: 10px 14px; }
+  .line { display: grid; grid-template-columns: 52px 46px 1fr 24px; gap: 6px; padding: 6px 6px; border-radius: 6px; align-items: start; line-height: 1.55; }
+  .line:hover { background: #faf9f6; }
+  .line .t { color: var(--sub); font-size: 12px; padding-top: 2px; font-variant-numeric: tabular-nums; }
+  .line .p { font-size: 11px; color: var(--accent); background: var(--accent-soft); border-radius: 4px; text-align: center; padding: 1px 0; margin-top: 2px; height: fit-content; }
+  .line .p.none { visibility: hidden; }
+  .line .s { color: #ccc; cursor: pointer; text-align: center; user-select: none; }
+  .line.starred { background: var(--star-soft); }
+  .line.starred .s { color: var(--star); }
+  .line.memo { background: var(--memo-soft); }
+  .line.memo .x::before { content: "내 메모 · "; color: var(--memo); font-weight: 600; }
+  .line .x[contenteditable="true"]:focus { outline: 1px dashed var(--accent); border-radius: 4px; }
+  #interim { color: var(--sub); font-style: italic; padding: 4px 6px 4px 110px; min-height: 26px; }
+  .empty { color: var(--sub); text-align: center; padding: 50px 20px; line-height: 1.8; }
+
+  .memo-bar { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); }
+  .memo-bar input { flex: 1; }
+
+  .right { display: grid; grid-template-rows: 1fr auto; gap: 14px; min-height: 0; }
+  #pdfWrap { flex: 1; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 10px; background: #f1f0ec; border-radius: 0 0 10px 10px; }
+  #pdfCanvas { max-width: 100%; box-shadow: 0 1px 3px rgba(0,0,0,.12); background: #fff; }
+  .pdf-empty { color: var(--sub); text-align: center; padding: 40px 20px; line-height: 1.8; }
+  #pageInfo { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--sub); }
+
+  #starList { max-height: 190px; overflow-y: auto; padding: 8px 14px 12px; font-size: 14px; }
+  #starList .item { padding: 5px 0; border-bottom: 1px dashed var(--line); cursor: pointer; }
+  #starList .item:last-child { border-bottom: 0; }
+  #starList .item small { color: var(--sub); margin-right: 6px; }
+
+  .settings { display: flex; gap: 8px; align-items: center; padding: 0 14px 10px; font-size: 12px; color: var(--sub); }
+  .settings input { flex: 1; font-size: 12px; padding: 5px 8px; }
+
+  #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #1d1d1f; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: .95; }
+  #warn { display: none; background: #fdecec; color: var(--danger); padding: 8px 18px; font-size: 13px; border-bottom: 1px solid #f3c9c9; }
+</style>
+</head>
+<body>
+
+<div id="warn"></div>
+
+<header>
+  <h1>강의 필기 메이트</h1>
+  <input type="text" id="title" placeholder="수업 제목 (예: Harness Engineering)">
+  <input type="text" id="date">
+  <button class="primary" id="btnStart">● 받아쓰기 시작</button>
+  <button id="btnPause" disabled>일시정지</button>
+  <span class="status"><span class="dot" id="dot"></span><span id="statusText">대기 중</span> · <span id="clock">00:00</span></span>
+  <span class="spacer"></span>
+  <button id="btnCopy" title="노션에 붙여넣기 좋은 형식으로 복사">노션용 복사</button>
+  <button id="btnSave" title="다운로드 폴더에 .md 파일로 저장">수업 끝 · 저장</button>
+  <button class="danger" id="btnClear">새 수업</button>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="panel-head">실시간 받아쓰기 <span class="hint">문장 클릭: 수정 · ★ 클릭: 중요 표시</span></div>
+    <div id="transcript">
+      <div class="empty" id="emptyMsg">
+        "받아쓰기 시작"을 누르고 마이크를 허용하면<br>선생님 말씀이 여기에 실시간으로 적혀요.<br>
+        <small>Chrome 권장 · 인터넷 연결 필요</small>
+      </div>
+    </div>
+    <div id="interim"></div>
+    <div class="memo-bar">
+      <input type="text" id="memoInput" placeholder="내 메모 끼워 넣기 (Enter) — 질문, 생각, 나중에 찾아볼 것">
+      <button id="btnMemo">추가</button>
+    </div>
+  </section>
+
+  <div class="right">
+    <section class="panel">
+      <div class="panel-head">
+        강의 자료
+        <span class="hint">PDF를 열면 받아쓴 문장에 지금 보고 있는 쪽 번호가 붙어요</span>
+        <span class="spacer"></span>
+        <button id="btnPrev" disabled>◀</button>
+        <span id="pageInfo">-</span>
+        <button id="btnNext" disabled>▶</button>
+        <button id="btnPdf">PDF 열기</button>
+        <input type="file" id="pdfFile" accept="application/pdf" hidden>
+      </div>
+      <div id="pdfWrap">
+        <div class="pdf-empty" id="pdfEmpty">그날 강의 자료 PDF를 열어두세요.<br><small>← → 방향키로 넘길 수 있어요 (메모 입력 중이 아닐 때)</small></div>
+        <canvas id="pdfCanvas" hidden></canvas>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">★ 중요 표시 <span class="hint" id="starCount">0개</span></div>
+      <div id="starList"><div class="empty" style="padding:14px">강조 키워드가 들리거나 ★를 누르면 여기에 모여요.</div></div>
+      <div class="settings">자동 ★ 키워드 <input type="text" id="keywords"></div>
+    </section>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const STORE = 'lecture-mate-v1';
+  const DEFAULT_KEYWORDS = '중요, 시험, 꼭, 핵심, 기억, 주의, 반드시';
+
+  // ---------- 상태 ----------
+  let state = {
+    title: '', date: today(), keywords: DEFAULT_KEYWORDS,
+    lines: [],          // {id, t(초), page|null, text, starred, memo}
+    elapsed: 0,         // 누적 녹음 시간(초)
+    pdfName: ''
+  };
+  let running = false, paused = false, startedAt = 0, timer = null;
+  let recog = null, currentPage = null, pdfDoc = null;
+
+  function today() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  function fmt(sec) {
+    sec = Math.floor(sec);
+    const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+    return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+  function now() { return state.elapsed + (running && !paused ? (Date.now() - startedAt) / 1000 : 0); }
+  function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+  function warn(msg) { const w = $('warn'); w.textContent = msg; w.style.display = msg ? 'block' : 'none'; }
+  function save() { try { localStorage.setItem(STORE, JSON.stringify({ ...state, elapsed: now() })); } catch (e) {} }
+  function keywordList() { return state.keywords.split(',').map(s => s.trim()).filter(Boolean); }
+  function uid() { return Math.random().toString(36).slice(2, 10); }
+
+  // ---------- 화면 ----------
+  function render() {
+    const box = $('transcript');
+    box.innerHTML = '';
+    if (!state.lines.length) { box.appendChild(emptyEl()); }
+    for (const l of state.lines) box.appendChild(lineEl(l));
+    box.scrollTop = box.scrollHeight;
+    renderStars();
+  }
+  function emptyEl() {
+    const d = document.createElement('div'); d.className = 'empty';
+    d.innerHTML = '"받아쓰기 시작"을 누르고 마이크를 허용하면<br>선생님 말씀이 여기에 실시간으로 적혀요.<br><small>Chrome 권장 · 인터넷 연결 필요</small>';
+    return d;
+  }
+  function lineEl(l) {
+    const row = document.createElement('div');
+    row.className = 'line' + (l.starred ? ' starred' : '') + (l.memo ? ' memo' : '');
+    row.dataset.id = l.id;
+    const t = document.createElement('div'); t.className = 't'; t.textContent = fmt(l.t);
+    const p = document.createElement('div'); p.className = 'p' + (l.page ? '' : ' none'); p.textContent = l.page ? `p.${l.page}` : '';
+    if (l.page) { p.style.cursor = 'pointer'; p.title = '이 쪽으로 이동'; p.onclick = () => gotoPage(l.page); }
+    const x = document.createElement('div'); x.className = 'x'; x.textContent = l.text; x.contentEditable = 'true'; x.spellcheck = false;
+    x.onblur = () => { const v = x.textContent.trim(); if (v !== l.text) { l.text = v; save(); renderStars(); } };
+    x.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); x.blur(); } };
+    const s = document.createElement('div'); s.className = 's'; s.textContent = '★'; s.title = '중요 표시';
+    s.onclick = () => { l.starred = !l.starred; row.classList.toggle('starred', l.starred); save(); renderStars(); };
+    row.append(t, p, x, s);
+    return row;
+  }
+  function appendLine(l) {
+    const box = $('transcript');
+    const empty = box.querySelector('.empty'); if (empty) empty.remove();
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    box.appendChild(lineEl(l));
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+    renderStars();
+  }
+  function renderStars() {
+    const list = $('starList'); const stars = state.lines.filter(l => l.starred);
+    $('starCount').textContent = `${stars.length}개`;
+    if (!stars.length) { list.innerHTML = '<div class="empty" style="padding:14px">강조 키워드가 들리거나 ★를 누르면 여기에 모여요.</div>'; return; }
+    list.innerHTML = '';
+    for (const l of stars) {
+      const d = document.createElement('div'); d.className = 'item';
+      const sm = document.createElement('small'); sm.textContent = fmt(l.t) + (l.page ? ` · p.${l.page}` : '');
+      d.append(sm, document.createTextNode(l.text));
+      d.onclick = () => { const el = document.querySelector(`.line[data-id="${l.id}"]`); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+      list.appendChild(d);
+    }
+  }
+  function setStatus() {
+    $('dot').className = 'dot' + (running && !paused ? ' on' : running ? ' paused' : '');
+    $('statusText').textContent = running ? (paused ? '일시정지' : '받아쓰는 중') : '대기 중';
+    $('btnStart').textContent = running ? '■ 받아쓰기 중지' : '● 받아쓰기 시작';
+    $('btnStart').classList.toggle('primary', !running);
+    $('btnPause').disabled = !running;
+    $('btnPause').textContent = paused ? '다시 시작' : '일시정지';
+  }
+  function tick() { $('clock').textContent = fmt(now()); }
+
+  // ---------- 음성 인식 ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    warn('이 브라우저는 실시간 받아쓰기를 지원하지 않아요. Chrome(또는 Edge)으로 열어주세요.');
+    $('btnStart').disabled = true;
+  }
+
+  function makeRecog() {
+    const r = new SR();
+    r.lang = 'ko-KR'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
+    r.onresult = (e) => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        const text = res[0].transcript.trim();
+        if (res.isFinal) { if (text) addSpeech(text); }
+        else interim += res[0].transcript;
+      }
+      $('interim').textContent = interim;
+    };
+    r.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        warn('마이크 권한이 막혀 있어요. 주소창 왼쪽 아이콘에서 마이크를 "허용"으로 바꾼 뒤 다시 시작해 주세요.');
+        stopAll();
+      } else if (e.error === 'network') {
+        warn('음성 인식 서버에 연결할 수 없어요. 인터넷 연결을 확인해 주세요. (연결되면 자동으로 다시 시도해요)');
+      } else if (e.error === 'audio-capture') {
+        warn('마이크를 찾을 수 없어요. 마이크가 연결되어 있는지 확인해 주세요.');
+        stopAll();
+      }
+      // no-speech, aborted 는 onend 에서 자동 재시작
+    };
+    r.onend = () => {
+      $('interim').textContent = '';
+      if (running && !paused) { setTimeout(() => { if (running && !paused) { try { r.start(); } catch (err) {} } }, 250); }
+    };
+    r.onstart = () => warn('');
+    return r;
+  }
+
+  function addSpeech(text) {
+    const kws = keywordList();
+    const l = { id: uid(), t: Math.max(0, now() - 2), page: currentPage, text, starred: kws.some(k => text.includes(k)), memo: false };
+    state.lines.push(l); save(); appendLine(l);
+  }
+
+  function startAll() {
+    if (!SR) return;
+    running = true; paused = false; startedAt = Date.now();
+    recog = makeRecog();
+    try { recog.start(); } catch (e) {}
+    timer = setInterval(() => { tick(); }, 500);
+    setStatus();
+  }
+  function stopAll() {
+    if (running && !paused) state.elapsed += (Date.now() - startedAt) / 1000;
+    running = false; paused = false;
+    if (recog) { try { recog.stop(); } catch (e) {} }
+    clearInterval(timer); tick(); setStatus(); save();
+  }
+  function togglePause() {
+    if (!running) return;
+    if (!paused) { state.elapsed += (Date.now() - startedAt) / 1000; paused = true; try { recog.stop(); } catch (e) {} }
+    else { paused = false; startedAt = Date.now(); try { recog.start(); } catch (e) {} }
+    setStatus(); save();
+  }
+
+  // ---------- 메모 ----------
+  function addMemo() {
+    const v = $('memoInput').value.trim(); if (!v) return;
+    const l = { id: uid(), t: now(), page: currentPage, text: v, starred: false, memo: true };
+    state.lines.push(l); $('memoInput').value = ''; save(); appendLine(l);
+  }
+
+  // ---------- PDF ----------
+  if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  async function openPdf(file) {
+    if (!window.pdfjsLib) { toast('PDF 뷰어를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'); return; }
+    try {
+      const buf = await file.arrayBuffer();
+      pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+      state.pdfName = file.name; save();
+      $('pdfEmpty').hidden = true; $('pdfCanvas').hidden = false;
+      if (!state.title) { $('title').value = state.title = file.name.replace(/\.pdf$/i, ''); save(); }
+      await gotoPage(1);
+      toast(`${file.name} · ${pdfDoc.numPages}쪽`);
+    } catch (e) { toast('PDF를 열 수 없어요.'); }
+  }
+  async function gotoPage(n) {
+    if (!pdfDoc) return;
+    n = Math.min(Math.max(1, n), pdfDoc.numPages);
+    currentPage = n;
+    const page = await pdfDoc.getPage(n);
+    const wrap = $('pdfWrap');
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min((wrap.clientWidth - 20) / base.width, 2.5);
+    const vp = page.getViewport({ scale: scale * (window.devicePixelRatio || 1) });
+    const c = $('pdfCanvas'); c.width = vp.width; c.height = vp.height;
+    c.style.width = (vp.width / (window.devicePixelRatio || 1)) + 'px';
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    $('pageInfo').textContent = `${n} / ${pdfDoc.numPages}`;
+    $('btnPrev').disabled = n <= 1; $('btnNext').disabled = n >= pdfDoc.numPages;
+  }
+
+  // ---------- 내보내기 ----------
+  function buildMarkdown() {
+    const title = state.title || '강의 필기';
+    const lines = state.lines.filter(l => l.text);
+    const stars = lines.filter(l => l.starred && !l.memo);
+    const memos = lines.filter(l => l.memo);
+    let md = `# ${title}\n\n`;
+    md += `- 날짜: ${state.date}\n- 녹음 시간: ${fmt(now())}\n`;
+    if (state.pdfName) md += `- 강의 자료: ${state.pdfName}\n`;
+    md += `\n## ★ 강조된 내용\n\n`;
+    md += stars.length ? stars.map(l => `- ${l.text} (${fmt(l.t)}${l.page ? ', p.' + l.page : ''})`).join('\n') : '- (없음)';
+    md += `\n\n## 📝 내 메모\n\n`;
+    md += memos.length ? memos.map(l => `- ${l.text} (${fmt(l.t)}${l.page ? ', p.' + l.page : ''})`).join('\n') : '- (없음)';
+    md += `\n\n## 받아쓰기 전문\n`;
+    let lastPage = undefined;
+    for (const l of lines) {
+      if (l.page !== lastPage) {
+        md += `\n### ${l.page ? `p.${l.page}` : '자료 없이'}\n\n`;
+        lastPage = l.page;
+      }
+      const mark = l.memo ? '📝 ' : l.starred ? '★ ' : '';
+      md += `- [${fmt(l.t)}] ${mark}${l.text}\n`;
+    }
+    return md;
+  }
+  async function copyMd() {
+    if (!state.lines.length) { toast('아직 받아쓴 내용이 없어요.'); return; }
+    const md = buildMarkdown();
+    try { await navigator.clipboard.writeText(md); toast('복사했어요. 노션에 붙여넣으면 제목·목록이 그대로 들어가요.'); }
+    catch (e) {
+      const ta = document.createElement('textarea'); ta.value = md; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove(); toast('복사했어요.');
+    }
+  }
+  function saveMd() {
+    if (!state.lines.length) { toast('아직 받아쓴 내용이 없어요.'); return; }
+    if (running) stopAll();
+    const safe = (state.title || '강의필기').replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 60);
+    const name = `강의필기_${state.date}_${safe}.md`;
+    const blob = new Blob([buildMarkdown()], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast(`다운로드 폴더에 저장했어요: ${name}`);
+  }
+  function clearAll() {
+    if (state.lines.length && !confirm('지금 필기를 지우고 새 수업을 시작할까요?\n(저장하지 않은 내용은 사라져요)')) return;
+    if (running) stopAll();
+    state = { title: '', date: today(), keywords: state.keywords, lines: [], elapsed: 0, pdfName: '' };
+    $('title').value = ''; $('date').value = state.date; tick(); save(); render();
+  }
+
+  // ---------- 이벤트 ----------
+  $('btnStart').onclick = () => running ? stopAll() : startAll();
+  $('btnPause').onclick = togglePause;
+  $('btnMemo').onclick = addMemo;
+  $('memoInput').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) addMemo(); };
+  $('btnPdf').onclick = () => $('pdfFile').click();
+  $('pdfFile').onchange = (e) => { const f = e.target.files[0]; if (f) openPdf(f); e.target.value = ''; };
+  $('btnPrev').onclick = () => gotoPage((currentPage || 1) - 1);
+  $('btnNext').onclick = () => gotoPage((currentPage || 0) + 1);
+  $('btnCopy').onclick = copyMd;
+  $('btnSave').onclick = saveMd;
+  $('btnClear').onclick = clearAll;
+  $('title').oninput = (e) => { state.title = e.target.value; save(); };
+  $('date').oninput = (e) => { state.date = e.target.value; save(); };
+  $('keywords').oninput = (e) => { state.keywords = e.target.value; save(); };
+  document.addEventListener('keydown', (e) => {
+    const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable;
+    if (typing || !pdfDoc) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); gotoPage(currentPage + 1); }
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); gotoPage(currentPage - 1); }
+  });
+  window.addEventListener('beforeunload', save);
+  window.addEventListener('resize', () => { if (pdfDoc && currentPage) gotoPage(currentPage); });
+
+  // ---------- 시작 ----------
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (saved && saved.lines) state = { ...state, ...saved };
+  } catch (e) {}
+  $('title').value = state.title; $('date').value = state.date; $('keywords').value = state.keywords;
+  tick(); setStatus(); render();
+  if (state.lines.length) toast(`이전 필기 ${state.lines.length}줄을 불러왔어요. (새로 시작하려면 "새 수업")`);
+  if (state.pdfName) $('pdfEmpty').innerHTML = `이전에 연 자료: <b>${state.pdfName.replace(/</g, '&lt;')}</b><br>다시 보려면 "PDF 열기"로 열어주세요.`;
+})();
+</script>
+</body>
+</html>
