@@ -413,7 +413,7 @@
   async function gotoPage(n, opts = {}) {
     const d = opts.doc || activeDoc; if (!d) return;
     d.page = Math.min(Math.max(1, n), d.numPages);
-    if (!opts.auto) autoHoldUntil = Date.now() + 90000;   // 직접 넘기면 90초간 자동 추적 멈춤
+    if (!opts.auto && (opts.doc || activeDoc) === mainDoc()) autoHoldUntil = Date.now() + 45000;   // 교재를 직접 넘기면 45초간 자동 추적 멈춤
     if (d !== activeDoc) await showDoc(d); else await renderPage();
     updateAutoBtn();
     persistRole(d);
@@ -432,14 +432,15 @@
       if (/[가-힣]/.test(w) && w.length > 2) w = w.replace(JOSA, '');
       if (w.length < 2 || STOP.has(w)) continue;
       out.push(w);
+      if (/[가-힣]/.test(w) && w.length >= 3) for (let i = 0; i < w.length - 1; i++) out.push('§' + w.slice(i, i + 2));   // 띄어쓰기·조사 차이 보정
     }
     return out;
   }
   let lastBest = null;
   function trackPage() {
     const d = mainDoc();
-    if (!cfg.auto || !d || !d.textReady || activeDoc !== d || Date.now() < autoHoldUntil) return;
-    const recent = state.lines.filter(l => !l.memo && !l.qa).slice(-6).map(l => l.text).join(' ');
+    if (!cfg.auto || !d || !d.textReady || Date.now() < autoHoldUntil) return;
+    const recent = state.lines.filter(l => !l.memo && !l.qa).slice(-5).map(l => l.text).join(' ');
     const win = new Set(tokens(recent)); if (win.size < 3) return;
     const N = d.numPages; let best = 0, bestScore = 0, curScore = 0;
     for (let p = 1; p <= N; p++) {
@@ -450,18 +451,61 @@
       if (s > bestScore) { bestScore = s; best = p; }
     }
     if (!best || best === d.page) { lastBest = null; return; }
-    if (bestScore < 4 || bestScore < curScore * 1.4 + 1) { lastBest = null; return; }
-    if (lastBest !== best) { lastBest = best; return; }      // 두 번 연속 같은 결과일 때만 이동
+    const strong = bestScore >= 8 && bestScore >= curScore * 2;
+    if (bestScore < 3 || bestScore < curScore * 1.3 + 0.5) { lastBest = null; return; }
+    if (!strong && lastBest !== best) { lastBest = best; return; }      // 확실하지 않으면 두 번 연속 같은 결과일 때만 이동
     lastBest = null;
-    gotoPage(best, { auto: true, doc: d });
+    autoMove(d, best, '단어 일치');
   }
+  let lastAuto = '';
+  function autoMove(d, page, why) {
+    if (page === d.page) return;
+    lastAuto = `p.${page} · ${why}`;
+    if (activeDoc === d) gotoPage(page, { auto: true, doc: d });
+    else { d.page = page; persistRole(d); }       // 다른 탭을 보고 있으면 교재 쪽만 조용히 넘겨 둠
+    updateAutoBtn();
+  }
+
+  // ---------- AI 페이지 찾기 (받아쓰기가 교재 표현과 달라도 의미로 찾기) ----------
+  let locBusy = false, locLines = 0, locLast = 0, locPrev = null;
+  function outline(d) {
+    if (d._outline) return d._outline;
+    d._outline = d.pageTexts.map((t, i) => i ? `p${i}: ${(t || '(글자 없음)').slice(0, 160)}` : '').filter(Boolean).join('\n');
+    return d._outline;
+  }
+  const LOC_SCHEMA = { name: 'locate', schema: { type: 'object', additionalProperties: false, required: ['page', 'confidence'], properties: { page: { type: 'integer' }, confidence: { type: 'string', enum: ['high', 'medium', 'low'] } } } };
+  async function aiLocate(force) {
+    const d = mainDoc();
+    if (!apiKey || !cfg.auto || !d || !d.textReady || locBusy || Date.now() < autoHoldUntil) return;
+    if (!force && locLines < 4 && Date.now() - locLast < 30000) return;
+    const recent = state.lines.filter(l => !l.memo && !l.qa).slice(-8);
+    if (recent.length < 2) return;
+    locBusy = true; locLines = 0; locLast = Date.now();
+    try {
+      const out = JSON.parse(await callModel([
+        { role: 'system', content: `강의 교재의 페이지별 앞부분 목록이다. 학생이 받아쓴 최근 강의 내용(음성 인식이라 오타·한글 발음 표기 많음, 예: "랭체인"=LangChain, "인보크"=invoke)을 보고 강사가 지금 설명 중인 페이지 번호를 고른다. 내용이 어느 페이지와도 맞지 않거나 잡담이면 현재 페이지와 confidence "low".\n\n${outline(d)}` },
+        { role: 'user', content: `현재 보고 있는 페이지: p${d.page}\n최근 강의 내용:\n${recent.map(l => '- ' + l.text).join('\n')}` }
+      ], LOC_SCHEMA));
+      const pg = Math.min(Math.max(1, out.page | 0), d.numPages);
+      if (Date.now() < autoHoldUntil || pg === d.page) { locPrev = null; return; }
+      if (out.confidence === 'high' || (out.confidence === 'medium' && locPrev === pg)) {
+        locPrev = null;
+        // 방금 몇 문장은 사실 새 페이지 설명이었으니 쪽 번호도 맞춰 줌
+        const from = d.page;
+        for (const l of recent.slice(-3)) if ((l.docId === d.id || !l.docId) && l.page === from) { l.page = pg; refreshLine(l); }
+        save();
+        autoMove(d, pg, 'AI가 찾음');
+      } else locPrev = out.confidence === 'medium' ? pg : null;
+    } catch (e) { /* 다음 번에 다시 */ }
+    finally { locBusy = false; }
+  }
+  setInterval(() => { if (running && !paused) aiLocate(); }, 10000);
   function updateAutoBtn() {
     const b = $('autoBtn');
     b.classList.remove('on', 'hold');
     if (!cfg.auto) { b.textContent = '🎯 자동 페이지 꺼짐'; return; }
-    if (activeDoc && activeDoc.role !== 'main') { b.textContent = '🎯 교재 탭에서만 자동'; return; }
-    if (Date.now() < autoHoldUntil) { b.classList.add('hold'); b.textContent = '🎯 직접 넘김 · 잠시 멈춤'; return; }
-    b.classList.add('on'); b.textContent = '🎯 자동 페이지 켜짐';
+    if (Date.now() < autoHoldUntil) { b.classList.add('hold'); b.textContent = '🎯 직접 넘김 · 잠시 멈춤 (누르면 재개)'; return; }
+    b.classList.add('on'); b.textContent = '🎯 자동 페이지 켜짐' + (lastAuto ? ` · 방금 ${lastAuto}` : '');
   }
   setInterval(updateAutoBtn, 5000);
 
@@ -719,7 +763,7 @@
     const l = { id: uid(), t: t !== undefined ? t : Math.max(0, now() - 2), ...curRef(), text, starred: kws.some(k => text.includes(k)), memo: false };
     state.lines.push(l); save(); appendLine(l);
     queueCorrection(l);
-    trackPage();
+    trackPage(); locLines++; if (locLines >= 4) aiLocate();
   }
   // ---------- 캡처 (붙여넣기 · 교재 영역 캡처) ----------
   let pendingImg = null;            // {data, ref}
@@ -1214,7 +1258,7 @@
   $('btnZoomFit').onclick = () => { if (activeDoc) { activeDoc.zoom = 0; renderPage(); } };
   $('autoBtn').onclick = () => {
     if (!cfg.auto) { cfg.auto = true; autoHoldUntil = 0; }
-    else if (Date.now() < autoHoldUntil) { autoHoldUntil = 0; trackPage(); }
+    else if (Date.now() < autoHoldUntil) { autoHoldUntil = 0; trackPage(); aiLocate(true); }
     else cfg.auto = false;
     saveCfg(); updateAutoBtn();
   };
