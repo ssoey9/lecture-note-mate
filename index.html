@@ -224,6 +224,14 @@
       <option value="high">high</option>
     </select>
 
+    <label>마이크 감도 (작은 소리도 받아쓰기)</label>
+    <select id="sensSel">
+      <option value="1">보통</option>
+      <option value="2">민감 (권장)</option>
+      <option value="3">아주 민감 (멀리 있는 강사님, 작은 목소리)</option>
+    </select>
+    <div class="help">민감할수록 소리를 키워서 보내고, 작은 말소리도 문장으로 잡아요. 주변 잡담이 같이 적히면 한 단계 낮춰 주세요.</div>
+
     <label class="check"><input type="checkbox" id="optCorrect"> 받아쓴 문장을 교재 내용으로 자동 보정 (gpt-6-luna)</label>
     <label class="check"><input type="checkbox" id="optAuto"> 교재 페이지 자동 추적</label>
 
@@ -266,7 +274,8 @@
     lines: [],          // {id, t, page, docId?, docName?, text, starred, memo, raw?, fixes?, supp?, checked?}
     elapsed: 0, pdfName: '', split: 55
   };
-  let cfg = { engine: 'openai', delay: 'low', correct: true, auto: true };
+  let cfg = { engine: 'openai', delay: 'low', correct: true, auto: true, sens: 2 };
+  const SENS = { 1: { gain: 1, th: 0.012 }, 2: { gain: 2, th: 0.006 }, 3: { gain: 3.5, th: 0.003 } };
   let apiKey = '';
   let running = false, paused = false, startedAt = 0, timer = null;
 
@@ -500,7 +509,8 @@
       this.node = new AudioWorkletNode(this.ctx, 'pcm-tap');
       this.buf = new Float32Array(2400); this.bi = 0;     // 100ms
       this.node.port.onmessage = (e) => this.onAudio(e.data);
-      src.connect(this.node);
+      this.gain = this.ctx.createGain(); this.gain.gain.value = (SENS[cfg.sens] || SENS[2]).gain;   // 작은 소리 키우기
+      src.connect(this.gain); this.gain.connect(this.node);
       await this.connect();
     }
     async connect() {
@@ -557,13 +567,13 @@
       this.sent += 0.1;
       // 브라우저 쪽 문장 끊기 (gpt-live-transcribe는 서버 자동 끊기를 지원하지 않음)
       if (!this.speech) this.floor = this.floor * 0.95 + rms * 0.05;
-      const isSpeech = rms > Math.max(0.012, this.floor * 2.5);
+      const isSpeech = rms > Math.max((SENS[cfg.sens] || SENS[2]).th, this.floor * 2.2);
       const t = now();
       if (isSpeech) { if (!this.speech) { this.speech = true; if (this.segStart === null) this.segStart = Math.max(0, t - 0.3); } this.silence = 0; }
       else if (this.speech) { this.silence += 0.1; }
       const segLen = this.segStart === null ? 0 : t - this.segStart;
       if ((this.speech && this.silence >= 0.7 && segLen >= 1) || segLen >= 14) this.commit();
-      else if (this.segStart === null && t - this.lastCommit > 30) { this.send({ type: 'input_audio_buffer.clear' }); this.lastCommit = t; }
+      else if (this.segStart === null && t - this.lastCommit > 12) { this.segStart = this.lastCommit; this.commit(); }   // 말소리로 못 잡은 작은 소리도 버리지 않고 12초마다 보내기
     }
     commit() {
       this.order.push({ t: this.segStart ?? now(), id: null, text: null, done: false });
@@ -1159,7 +1169,7 @@
 
   // ---------- 설정 ----------
   function openSettings() {
-    $('apiKey').value = apiKey; $('engineSel').value = cfg.engine; $('delaySel').value = cfg.delay;
+    $('apiKey').value = apiKey; $('engineSel').value = cfg.engine; $('delaySel').value = cfg.delay; $('sensSel').value = String(cfg.sens || 2);
     $('optCorrect').checked = cfg.correct; $('optAuto').checked = cfg.auto;
     $('settingsBg').classList.add('show');
   }
@@ -1167,7 +1177,7 @@
     const k = $('apiKey').value.trim();
     if (k !== apiKey) { apiKey = k; try { k ? localStorage.setItem(KEY_STORE, k) : localStorage.removeItem(KEY_STORE); } catch (e) {} }
     const engineChanged = cfg.engine !== $('engineSel').value;
-    cfg.engine = $('engineSel').value; cfg.delay = $('delaySel').value; cfg.correct = $('optCorrect').checked; cfg.auto = $('optAuto').checked;
+    cfg.engine = $('engineSel').value; cfg.delay = $('delaySel').value; cfg.sens = +$('sensSel').value; if (stt && stt.gain) stt.gain.gain.value = SENS[cfg.sens].gain; cfg.correct = $('optCorrect').checked; cfg.auto = $('optAuto').checked;
     saveCfg(); updateEngine(); updateAutoBtn();
     $('settingsBg').classList.remove('show');
     if (running && engineChanged) { toast('엔진을 바꿨어요. 받아쓰기를 다시 시작할게요.'); stopAll(); startAll(); }
