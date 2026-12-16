@@ -80,6 +80,7 @@
   .line.starred .s { color: var(--star); }
   .line.memo { background: var(--memo-soft); }
   .line.memo .x::before { content: "내 메모 · "; color: var(--memo); font-weight: 600; }
+  .line.memo .x:empty::after { content: "🖼 캡처"; color: var(--sub); }
   .line .x[contenteditable="true"]:focus { outline: 1px dashed var(--accent); border-radius: 4px; }
   .line .x u { text-decoration: none; background: var(--fix-soft); border-bottom: 2px solid var(--fix); border-radius: 2px; }
   .line .x.checking { color: #555; }
@@ -92,6 +93,19 @@
   .line .ans { grid-column: 3 / 5; font-size: 14px; line-height: 1.65; color: #23415a; background: #f4f9fd; border-left: 3px solid #9cc7e6; padding: 6px 10px; border-radius: 0 6px 6px 0; white-space: pre-wrap; }
   .line .ans .src { display: block; font-size: 11px; color: var(--sub); margin-top: 4px; }
   .line .ans.wait { color: var(--sub); font-style: italic; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 3px; border: 1px solid #bcdcf2; background: #eaf4fb; border-radius: 8px; font-size: 12px; color: #1a73a8; }
+  .chip[hidden] { display: none; }
+  .chip img { height: 30px; border-radius: 4px; display: block; }
+  .chip b { cursor: pointer; color: #888; font-weight: 400; padding: 0 2px; }
+  .line .shot { grid-column: 3 / 5; }
+  .line .shot img { max-width: 100%; max-height: 220px; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; display: block; }
+  #pdfWrap { position: relative; }
+  #cropLayer { position: absolute; inset: 0; cursor: crosshair; display: none; z-index: 5; background: rgba(47,111,237,.06); }
+  #cropLayer.on { display: block; }
+  #cropBox { position: absolute; border: 2px solid var(--accent); background: rgba(47,111,237,.12); display: none; }
+  #cropHint { position: sticky; top: 8px; margin: 8px auto 0; width: fit-content; background: #1d1d1f; color: #fff; font-size: 12px; padding: 5px 10px; border-radius: 6px; }
+  #btnCrop.on { background: var(--accent-soft); color: var(--accent); border-color: #c8d8fb; }
+  #viewer img { max-width: 92vw; max-height: 88vh; border-radius: 8px; background: #fff; }
   .memo-bar button.ask { background: #eaf4fb; border-color: #bcdcf2; color: #1a73a8; font-weight: 600; }
   .line .supp { grid-column: 3 / 4; font-size: 13px; color: #6b4fa8; background: #f7f3fd; border-left: 3px solid #c9b5ee; padding: 4px 8px; border-radius: 0 6px 6px 0; cursor: pointer; }
   .line .supp b { font-weight: 600; }
@@ -156,12 +170,14 @@
       <button class="sm" id="btnZoomOut" title="축소">－</button>
       <button class="sm" id="btnZoomFit" title="폭 맞춤">맞춤</button>
       <button class="sm" id="btnZoomIn" title="확대">＋</button>
+      <button class="sm" id="btnCrop" title="교재에서 영역을 끌어서 캡처 (클릭만 하면 페이지 전체)">✂ 캡처</button>
       <span class="spacer"></span>
       <button class="sm" id="autoBtn" title="받아쓰기 내용으로 교재 페이지를 자동으로 따라가요">🎯 자동 페이지</button>
     </div>
     <div id="pdfWrap">
       <div class="pdf-empty" id="pdfEmpty">교재 PDF를 올려 주세요. 추가자료도 여러 개 올릴 수 있어요.<br><small>처음 올린 파일이 📘 교재가 돼요 · ← → 방향키로 넘기기</small></div>
       <canvas id="pdfCanvas" hidden></canvas>
+      <div id="cropLayer"><div id="cropHint">끌어서 영역 선택 · 클릭만 하면 페이지 전체 · Esc 취소</div><div id="cropBox"></div></div>
     </div>
   </section>
 
@@ -173,7 +189,8 @@
       <div id="transcript"></div>
       <div id="interim"></div>
       <div class="memo-bar">
-        <input type="text" id="memoInput" placeholder="메모는 Enter · 모르는 건 ❓질문 (Shift+Enter)">
+        <span class="chip" id="imgChip" hidden><img id="imgChipImg" alt=""><span>캡처 첨부</span><b id="imgChipX" title="빼기">×</b></span>
+        <input type="text" id="memoInput" placeholder="메모는 Enter · 모르는 건 ❓질문 (Shift+Enter) · 캡처는 Ctrl+V">
         <button id="btnMemo">메모</button>
         <button id="btnAsk" class="ask" title="지금 교재 페이지와 방금 강의 내용을 바탕으로 답해서 기록에 끼워 넣어요">❓ 질문</button>
       </div>
@@ -230,6 +247,7 @@
   </div>
 </div>
 
+<div class="modal-bg" id="viewer"><img id="viewerImg" alt=""></div>
 <div id="toast"></div>
 
 <script>
@@ -272,7 +290,10 @@
 
   const idb = {
     db: null,
-    open() { return new Promise((res) => { try { const r = indexedDB.open('lecture-mate', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => { this.db = r.result; res(); }; r.onerror = () => res(); } catch (e) { res(); } }); },
+    open() { return new Promise((res) => { try { const r = indexedDB.open('lecture-mate', 2); r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' }); if (!db.objectStoreNames.contains('images')) db.createObjectStore('images', { keyPath: 'id' }); }; r.onsuccess = () => { this.db = r.result; res(); }; r.onerror = () => res(); } catch (e) { res(); } }); },
+    putImg(o) { return new Promise((res) => { if (!this.db) return res(); const r = this.db.transaction('images', 'readwrite').objectStore('images').put(o); r.onsuccess = r.onerror = () => res(); }); },
+    getImg(id) { return new Promise((res) => { if (!this.db) return res(null); const r = this.db.transaction('images', 'readonly').objectStore('images').get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); }); },
+    clearImgs() { return new Promise((res) => { if (!this.db) return res(); const r = this.db.transaction('images', 'readwrite').objectStore('images').clear(); r.onsuccess = r.onerror = () => res(); }); },
     tx(mode) { return this.db.transaction('files', mode).objectStore('files'); },
     put(o) { return new Promise((res) => { if (!this.db) return res(); const r = this.tx('readwrite').put(o); r.onsuccess = r.onerror = () => res(); }); },
     del(id) { return new Promise((res) => { if (!this.db) return res(); const r = this.tx('readwrite').delete(id); r.onsuccess = r.onerror = () => res(); }); },
@@ -280,6 +301,7 @@
     get(id) { return new Promise((res) => { if (!this.db) return res(null); const r = this.tx('readonly').get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); }); }
   };
 
+  const idbReady = idb.open();
   if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
   function mainDoc() { return docs.find(d => d.role === 'main') || docs[0] || null; }
@@ -689,11 +711,55 @@
     queueCorrection(l);
     trackPage();
   }
-  function addMemo() {
-    const v = $('memoInput').value.trim(); if (!v) return;
-    const l = { id: uid(), t: now(), ...curRef(), text: v, starred: false, memo: true };
+  // ---------- 캡처 (붙여넣기 · 교재 영역 캡처) ----------
+  let pendingImg = null;            // {data, ref}
+  const imgCache = new Map();
+  async function imgData(id) { if (imgCache.has(id)) return imgCache.get(id); await idbReady; const r = await idb.getImg(id); const d = r ? r.data : null; if (d) imgCache.set(id, d); return d; }
+  function shrink(src, max = 1400) {
+    return new Promise((res) => { const im = new Image(); im.onload = () => { const k = Math.min(1, max / Math.max(im.width, im.height)); const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height); res(c.toDataURL('image/jpeg', 0.85)); }; im.onerror = () => res(null); im.src = src; });
+  }
+  function setPending(data, ref) {
+    pendingImg = data ? { data, ref: ref || curRef() } : null;
+    $('imgChip').hidden = !pendingImg; if (pendingImg) $('imgChipImg').src = data;
+    if (pendingImg) { $('memoInput').focus(); toast('캡처를 붙였어요. Enter = 메모로 넣기 · Shift+Enter = 이 캡처로 질문', 3500); }
+  }
+  async function takePending() { if (!pendingImg) return null; const p = pendingImg; const id = 'img_' + uid(); await idb.putImg({ id, data: p.data }); imgCache.set(id, p.data); setPending(null); return { id, ref: p.ref }; }
+  async function addMemo() {
+    const v = $('memoInput').value.trim(); if (!v && !pendingImg) return;
+    const img = await takePending();
+    const l = { id: uid(), t: now(), ...(img ? img.ref : curRef()), text: v, starred: false, memo: true };
+    if (img) l.img = img.id;
     state.lines.push(l); $('memoInput').value = ''; save(); appendLine(l);
   }
+  document.addEventListener('paste', async (e) => {
+    const it = [...(e.clipboardData && e.clipboardData.items || [])].find(i => i.type.startsWith('image/'));
+    if (!it) return;
+    e.preventDefault();
+    const f = it.getAsFile(); const raw = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); });
+    const small = await shrink(raw); if (small) setPending(small);
+  });
+  // 교재 영역 캡처
+  let crop = null;
+  function cropMode(on) { $('cropLayer').classList.toggle('on', on); $('btnCrop').classList.toggle('on', on); $('cropBox').style.display = 'none'; crop = null; }
+  (() => {
+    const layer = $('cropLayer'), box = $('cropBox');
+    const pos = (e) => { const r = layer.getBoundingClientRect(); return { x: e.clientX - r.left + layer.scrollLeft, y: e.clientY - r.top }; };
+    layer.onpointerdown = (e) => { if (e.target.id === 'cropHint') return; crop = { a: pos(e), cx: e.clientX, cy: e.clientY }; layer.setPointerCapture(e.pointerId); box.style.display = 'block'; Object.assign(box.style, { left: crop.a.x + 'px', top: crop.a.y + 'px', width: 0, height: 0 }); };
+    layer.onpointermove = (e) => { if (!crop) return; const b = pos(e); Object.assign(box.style, { left: Math.min(crop.a.x, b.x) + 'px', top: Math.min(crop.a.y, b.y) + 'px', width: Math.abs(b.x - crop.a.x) + 'px', height: Math.abs(b.y - crop.a.y) + 'px' }); };
+    layer.onpointerup = async (e) => {
+      if (!crop) return;
+      const c = $('pdfCanvas'), cr = c.getBoundingClientRect(), k = c.width / cr.width;
+      let x1 = Math.min(crop.cx, e.clientX), y1 = Math.min(crop.cy, e.clientY), x2 = Math.max(crop.cx, e.clientX), y2 = Math.max(crop.cy, e.clientY);
+      if (x2 - x1 < 10 || y2 - y1 < 10) { x1 = cr.left; y1 = cr.top; x2 = cr.right; y2 = cr.bottom; }   // 클릭만 → 페이지 전체
+      x1 = Math.max(x1, cr.left); y1 = Math.max(y1, cr.top); x2 = Math.min(x2, cr.right); y2 = Math.min(y2, cr.bottom);
+      cropMode(false);
+      if (x2 <= x1 || y2 <= y1) { toast('교재 위에서 영역을 선택해 주세요.'); return; }
+      const sx = (x1 - cr.left) * k, sy = (y1 - cr.top) * k, sw = (x2 - x1) * k, sh = (y2 - y1) * k;
+      const out = document.createElement('canvas'); out.width = sw; out.height = sh;
+      out.getContext('2d').drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
+      const small = await shrink(out.toDataURL('image/png')); if (small) setPending(small, curRef());
+    };
+  })();
 
   // ---------- 질문하기 ----------
   const ASK_SYS = `너는 수업을 듣고 있는 학생 옆의 조교다. 학생이 수업 중 모르는 부분을 짧게 묻는다.
@@ -706,8 +772,11 @@
     const q = (question || '').trim();
     if (!q) { $('memoInput').focus(); toast('질문을 적어 주세요.'); return; }
     if (!apiKey) { toast('⚙에서 API 키를 넣어야 질문할 수 있어요.'); return; }
-    const ref = about ? { page: about.page, docId: about.docId, docName: about.docName } : curRef();
+    const img = about ? null : await takePending();
+    const ref = about ? { page: about.page, docId: about.docId, docName: about.docName } : img ? img.ref : curRef();
     const l = { id: uid(), t: about ? about.t : now(), ...ref, text: q, starred: false, memo: false, qa: true, answer: null };
+    if (img) l.img = img.id;
+    if (about && about.img) l.askImg = about.img;
     if (about) {   // 질문한 문장 바로 아래에 끼워 넣기
       const i = state.lines.indexOf(about); state.lines.splice(i + 1, 0, l); save();
       const el = document.querySelector(`.line[data-id="${about.id}"]`); const row = lineEl(l);
@@ -720,11 +789,13 @@
     const recent = state.lines.filter(x => !x.qa && x.text && x.t <= l.t + 1).slice(-25).map(x => `[${fmt(x.t)}] ${x.text}`).join('\n');
     const ctx = pageContext(ref.docId, ref.page);
     const user = `수업 제목: ${state.title || '-'}\n\n강의 자료:\n${ctx || '(열려 있는 자료 없음)'}\n\n방금 강의 내용(받아쓰기):\n${recent || '(없음)'}${about ? `\n\n특히 이 문장에 대한 질문: "${about.text}"` : ''}\n\n질문: ${q}`;
-    try { l.answer = (await callModel([{ role: 'system', content: ASK_SYS }, { role: 'user', content: user }], null, 'low')).trim(); }
+    const pic = (l.img || l.askImg) ? await imgData(l.img || l.askImg) : null;
+    const content = pic ? [{ type: 'input_text', text: user + '\n\n(첨부한 캡처 이미지에 대한 질문일 수 있음)' }, { type: 'input_image', image_url: pic }] : user;
+    try { l.answer = (await callModel([{ role: 'system', content: ASK_SYS }, { role: 'user', content }], null, 'low')).trim(); }
     catch (e) { l.answer = '⚠️ 답변을 받지 못했어요: ' + e.message; l.answerFailed = true; }
     save(); refreshLine(l); renderStars();
   }
-  function askFromInput() { const v = $('memoInput').value; if (!v.trim()) { toast('질문을 적어 주세요.'); $('memoInput').focus(); return; } $('memoInput').value = ''; ask(v); }
+  function askFromInput() { let v = $('memoInput').value; if (!v.trim() && pendingImg) v = '이 캡처 내용 설명해줘'; if (!v.trim()) { toast('질문을 적어 주세요.'); $('memoInput').focus(); return; } $('memoInput').value = ''; ask(v); }
 
   // =====================================================================
   // 교재 기반 보정 (gpt-6-luna)
@@ -862,6 +933,12 @@
     const qb = document.createElement('div'); qb.className = 'q'; qb.textContent = '?'; qb.title = '이 부분 질문하기';
     qb.onclick = () => { const v = prompt('이 부분에서 뭐가 궁금해요?', '이게 무슨 뜻이야?'); if (v) ask(v, l); };
     row.append(t, p, x, s, l.qa ? document.createElement('div') : qb);
+    if (l.img) {
+      const sh = document.createElement('div'); sh.className = 'shot'; const im = document.createElement('img'); im.alt = '캡처';
+      imgData(l.img).then(d => { if (d) im.src = d; else sh.textContent = '(캡처 이미지를 찾을 수 없어요)'; });
+      im.onclick = () => { $('viewerImg').src = im.src; $('viewer').classList.add('show'); };
+      sh.append(im); row.append(sh);
+    }
     if (l.qa) {
       const a = document.createElement('div'); a.className = 'ans' + (l.answer === null || l.answer === undefined ? ' wait' : '');
       a.textContent = l.answer == null ? '답변 중…' : l.answer;
@@ -907,7 +984,7 @@
   // =====================================================================
   function buildMarkdown() {
     const title = state.title || '강의 필기';
-    const lines = state.lines.filter(l => l.text);
+    const lines = state.lines.filter(l => l.text || l.img);
     const stars = lines.filter(l => l.starred && !l.memo);
     const memos = lines.filter(l => l.memo);
     let md = `# ${title}\n\n- 날짜: ${state.date}\n- 녹음 시간: ${fmt(now())}\n`;
@@ -925,7 +1002,7 @@
       const key = (l.docName || '') + (l.page || '');
       if (key !== last) { md += `\n### ${l.page ? pageLabel(l) : '자료 없이'}\n\n`; last = key; }
       const mark = l.qa ? '❓ ' : l.memo ? '📝 ' : l.starred ? '★ ' : '';
-      md += `- [${fmt(l.t)}] ${mark}${l.text}\n`;
+      md += `- [${fmt(l.t)}] ${mark}${l.img ? '🖼 [캡처] ' : ''}${l.text}\n`;
       if (l.qa && l.answer) md += `  - 답: ${l.answer.replace(/\n+/g, ' / ')}\n`;
       if (l.supp) md += `  - 📖 교재 보완${l.supp.page ? ' p.' + l.supp.page : ''}: ${l.supp.text}\n`;
     }
@@ -969,10 +1046,14 @@
 - 받아쓰기 오인식으로 보이는 단어는 교재 용어로 바로잡아 쓴다. 잡담·쉬는 시간 안내는 뺀다.
 - ★강조와 내 메모는 반드시 반영한다.
 - (내 질문)과 그 답은 관련 개념 아래에 한 단계 들여쓴 글머리로 "Q. 질문 → 답 요약" 형태로 [[gray:...]] 처리해 넣는다. 답에 "(교재 밖 설명)"이 붙은 내용은 그 표시를 유지한다.
+- 받아쓰기에 [캡처 n] 표시가 있으면 그 캡처가 이미지로 함께 주어진다. 내용을 이해하는 데 쓰고, 노트에서 그 캡처가 들어가야 할 자리에 "[캡처 n]"만 단독 한 줄로 적는다(설명 이미지로 그대로 붙여짐).
 - 출력은 노트 본문만. 페이지 제목(#)은 쓰지 않는다. 앞뒤 설명 문장 금지.`;
+  let notionImgs = [];   // [{n, id}]
   function notionInput() {
-    const lines = state.lines.filter(l => l.text);
-    const body = lines.map(l => `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${l.memo ? ' (내 메모)' : ''}${l.qa ? ' (내 질문)' : ''}${l.starred ? ' ★' : ''} ${l.text}${l.qa && l.answer ? `  → 답: ${l.answer.replace(/\n+/g, ' / ')}` : ''}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`).join('\n');
+    const lines = state.lines.filter(l => l.text || l.img);
+    notionImgs = []; lines.forEach(l => { if (l.img && notionImgs.length < 8) notionImgs.push({ n: notionImgs.length + 1, id: l.img, line: l.id }); });
+    const tag = (l) => { const m = notionImgs.find(x => x.line === l.id); return m ? ` [캡처 ${m.n}]` : ''; };
+    const body = lines.map(l => `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${tag(l)}${l.memo ? ' (내 메모)' : ''}${l.qa ? ' (내 질문)' : ''}${l.starred ? ' ★' : ''} ${l.text}${l.qa && l.answer ? `  → 답: ${l.answer.replace(/\n+/g, ' / ')}` : ''}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`).join('\n');
     return `수업 제목: ${state.title || '-'}\n날짜: ${state.date}\n교재: ${state.pdfName || '-'}\n교재 주요 용어: ${glossary(40).join(', ')}\n\n받아쓰기:\n${body}`;
   }
   function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -1008,6 +1089,7 @@
       if ((m = s.match(/^:::(yellow|red)\s*$/))) { const buf = []; i++; while (i < L.length && !/^:::\s*$/.test(L[i])) buf.push(L[i++]); i++; const icon = m[1] === 'red' ? '⚠️' : '💡'; const bg = m[1] === 'red' ? '#FDEBEC' : '#FBF3DB'; out.push(`<aside style="background:${bg}">${icon} ${toHtml(buf.join('\n'))}</aside>`); continue; }
       if ((m = s.match(/^(#{1,4})\s+(.*)$/))) { const lv = Math.max(3, m[1].length); out.push(`<h${lv}>${inlineHtml(m[2])}</h${lv}>`); i++; continue; }
       if (/^---+\s*$/.test(s)) { out.push('<hr>'); i++; continue; }
+      if ((m = s.match(/^\s*\[캡처 (\d+)\]\s*$/))) { const im = notionImgs.find(x => x.n === +m[1]); if (im && im.data) out.push(`<p><img src="${im.data}" alt="캡처 ${im.n}"></p>`); i++; continue; }
       if (/^>\s?/.test(s)) { const buf = []; while (i < L.length && /^>\s?/.test(L[i])) buf.push(L[i++].replace(/^>\s?/, '')); out.push(`<blockquote>${inlineHtml(buf.join(' '))}</blockquote>`); continue; }
       if (/^\|/.test(s)) { const rows = []; while (i < L.length && /^\|/.test(L[i])) rows.push(L[i++]); const cells = (r) => r.replace(/^\||\|\s*$/g, '').split('|').map(c => c.trim()); const body = rows.filter(r => !/^\|\s*:?-+/.test(r)); out.push('<table>' + body.map((r, k) => '<tr>' + cells(r).map(c => k === 0 ? `<th>${inlineHtml(c)}</th>` : `<td>${inlineHtml(c)}</td>`).join('') + '</tr>').join('') + '</table>'); continue; }
       if (/^\s*([-*]|\d+\.)\s+/.test(s)) { const [h, j] = listBlock(i); out.push(h); i = j; continue; }
@@ -1028,8 +1110,13 @@
     if (!apiKey) { copyRaw(); toast('API 키가 없어서 원문으로 복사했어요. ⚙에서 키를 넣으면 노션 양식으로 정리돼요.', 4000); return; }
     toast('노션 양식으로 정리 중… (보통 20~60초)', 60000);
     $('btnCopy').disabled = true; $('btnCopy').textContent = '정리 중…';
-    const job = callModel([{ role: 'system', content: NOTION_SYS }, { role: 'user', content: notionInput() }], null, 'low')
-      .then(md => { notionResult = md.trim(); return notionResult; });
+    const job = (async () => {
+      const text = notionInput();
+      const parts = [{ type: 'input_text', text }];
+      for (const im of notionImgs) { const d = await imgData(im.id); im.data = d; if (d) { parts.push({ type: 'input_text', text: `[캡처 ${im.n}]` }); parts.push({ type: 'input_image', image_url: d }); } }
+      const md = await callModel([{ role: 'system', content: NOTION_SYS }, { role: 'user', content: notionImgs.length ? parts : text }], null, 'low');
+      notionResult = md.trim(); return notionResult;
+    })();
     const done = () => { $('btnCopy').disabled = false; $('btnCopy').textContent = '노션용 복사'; };
     // 클릭 직후 클립보드 자리를 잡아 두고, 결과가 오면 채움 (시간이 오래 걸려도 복사되도록)
     let usedItem = false;
@@ -1065,6 +1152,7 @@
     if (state.lines.length && !confirm('지금 필기를 지우고 새 수업을 시작할까요?\n(저장하지 않은 내용은 사라져요)')) return;
     if (running) stopAll();
     if (docs.length && confirm('열어 둔 자료(PDF) 탭도 모두 닫을까요?\n취소를 누르면 자료는 그대로 둬요.')) { for (const d of docs.splice(0)) await idb.del(d.id); showDoc(null); }
+    await idb.clearImgs(); imgCache.clear(); setPending(null);
     state = { title: '', date: today(), keywords: state.keywords, lines: [], elapsed: 0, pdfName: mainDoc() ? mainDoc().name : '', split: state.split };
     $('title').value = ''; $('date').value = state.date; tick(); save(); render();
   }
@@ -1098,9 +1186,13 @@
   // ---------- 이벤트 ----------
   $('btnStart').onclick = () => running ? stopAll() : startAll();
   $('btnPause').onclick = togglePause;
-  $('btnMemo').onclick = addMemo;
+  $('btnMemo').onclick = () => addMemo();
   $('memoInput').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (e.shiftKey || e.ctrlKey || e.metaKey) askFromInput(); else addMemo(); } };
   $('btnAsk').onclick = askFromInput;
+  $('imgChipX').onclick = () => setPending(null);
+  $('btnCrop').onclick = () => { if (!activeDoc) { toast('먼저 교재 PDF를 올려 주세요.'); return; } cropMode(!$('cropLayer').classList.contains('on')); };
+  $('viewer').onclick = () => $('viewer').classList.remove('show');
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { cropMode(false); $('viewer').classList.remove('show'); } });
   $('btnAddPdf').onclick = () => $('pdfFile').click();
   $('pdfFile').onchange = (e) => { const fs = [...e.target.files]; if (fs.length) addFiles(fs); e.target.value = ''; };
   $('pdfWrap').ondragover = (e) => e.preventDefault();
@@ -1149,7 +1241,7 @@
   tick(); setStatus(); render(); updateEngine(); updateAutoBtn();
   if (state.lines.length) toast(`이전 필기 ${state.lines.length}줄을 불러왔어요.`);
   (async () => {
-    await idb.open();
+    await idbReady;
     const recs = (await idb.all()).sort((a, b) => a.added - b.added);
     if (window.pdfjsLib) for (const r of recs) { try { await loadDoc(r); } catch (e) {} }
     if (docs.length && !docs.some(d => d.role === 'main')) docs[0].role = 'main';
