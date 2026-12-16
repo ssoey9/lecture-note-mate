@@ -83,6 +83,16 @@
   .line .x[contenteditable="true"]:focus { outline: 1px dashed var(--accent); border-radius: 4px; }
   .line .x u { text-decoration: none; background: var(--fix-soft); border-bottom: 2px solid var(--fix); border-radius: 2px; }
   .line .x.checking { color: #555; }
+  .line { grid-template-columns: 50px 52px 1fr 22px 22px; }
+  .line .q { color: #ccc; cursor: pointer; text-align: center; user-select: none; font-size: 13px; padding-top: 2px; opacity: 0; }
+  .line:hover .q { opacity: 1; }
+  .line .q:hover { color: var(--accent); }
+  .line.qa { background: #eaf4fb; }
+  .line.qa .x::before { content: "❓ 내 질문 · "; color: #1a73a8; font-weight: 600; }
+  .line .ans { grid-column: 3 / 5; font-size: 14px; line-height: 1.65; color: #23415a; background: #f4f9fd; border-left: 3px solid #9cc7e6; padding: 6px 10px; border-radius: 0 6px 6px 0; white-space: pre-wrap; }
+  .line .ans .src { display: block; font-size: 11px; color: var(--sub); margin-top: 4px; }
+  .line .ans.wait { color: var(--sub); font-style: italic; }
+  .memo-bar button.ask { background: #eaf4fb; border-color: #bcdcf2; color: #1a73a8; font-weight: 600; }
   .line .supp { grid-column: 3 / 4; font-size: 13px; color: #6b4fa8; background: #f7f3fd; border-left: 3px solid #c9b5ee; padding: 4px 8px; border-radius: 0 6px 6px 0; cursor: pointer; }
   .line .supp b { font-weight: 600; }
   #interim { color: var(--sub); font-style: italic; padding: 4px 6px 4px 112px; min-height: 26px; }
@@ -163,8 +173,9 @@
       <div id="transcript"></div>
       <div id="interim"></div>
       <div class="memo-bar">
-        <input type="text" id="memoInput" placeholder="내 메모 끼워 넣기 (Enter)">
-        <button id="btnMemo">추가</button>
+        <input type="text" id="memoInput" placeholder="메모는 Enter · 모르는 건 ❓질문 (Shift+Enter)">
+        <button id="btnMemo">메모</button>
+        <button id="btnAsk" class="ask" title="지금 교재 페이지와 방금 강의 내용을 바탕으로 답해서 기록에 끼워 넣어요">❓ 질문</button>
       </div>
     </section>
     <section class="panel">
@@ -397,7 +408,7 @@
   function trackPage() {
     const d = mainDoc();
     if (!cfg.auto || !d || !d.textReady || activeDoc !== d || Date.now() < autoHoldUntil) return;
-    const recent = state.lines.filter(l => !l.memo).slice(-6).map(l => l.text).join(' ');
+    const recent = state.lines.filter(l => !l.memo && !l.qa).slice(-6).map(l => l.text).join(' ');
     const win = new Set(tokens(recent)); if (win.size < 3) return;
     const N = d.numPages; let best = 0, bestScore = 0, curScore = 0;
     for (let p = 1; p <= N; p++) {
@@ -684,12 +695,43 @@
     state.lines.push(l); $('memoInput').value = ''; save(); appendLine(l);
   }
 
+  // ---------- 질문하기 ----------
+  const ASK_SYS = `너는 수업을 듣고 있는 학생 옆의 조교다. 학생이 수업 중 모르는 부분을 짧게 묻는다.
+- 한국어로, 핵심만 3~6줄. 필요하면 글머리(-)와 짧은 코드 한 줄까지.
+- 먼저 강의 자료(교재 페이지)와 방금 강의 내용에 근거해 답한다.
+- 교재·강의에 없는 일반 지식으로 보충했다면 그 줄 끝에 "(교재 밖 설명)"을 붙인다.
+- 강의 내용이 받아쓰기라 오인식이 있을 수 있으니 교재 용어로 해석한다.
+- 확실하지 않으면 모른다고 말하고, 수업에서 확인할 점을 한 줄로 알려 준다.`;
+  async function ask(question, about) {
+    const q = (question || '').trim();
+    if (!q) { $('memoInput').focus(); toast('질문을 적어 주세요.'); return; }
+    if (!apiKey) { toast('⚙에서 API 키를 넣어야 질문할 수 있어요.'); return; }
+    const ref = about ? { page: about.page, docId: about.docId, docName: about.docName } : curRef();
+    const l = { id: uid(), t: about ? about.t : now(), ...ref, text: q, starred: false, memo: false, qa: true, answer: null };
+    if (about) {   // 질문한 문장 바로 아래에 끼워 넣기
+      const i = state.lines.indexOf(about); state.lines.splice(i + 1, 0, l); save();
+      const el = document.querySelector(`.line[data-id="${about.id}"]`); const row = lineEl(l);
+      if (el) el.after(row); else appendLine(l);
+    } else { state.lines.push(l); save(); appendLine(l); }
+    await answer(l, about);
+  }
+  async function answer(l, about) {
+    const q = l.text; const ref = l;
+    const recent = state.lines.filter(x => !x.qa && x.text && x.t <= l.t + 1).slice(-25).map(x => `[${fmt(x.t)}] ${x.text}`).join('\n');
+    const ctx = pageContext(ref.docId, ref.page);
+    const user = `수업 제목: ${state.title || '-'}\n\n강의 자료:\n${ctx || '(열려 있는 자료 없음)'}\n\n방금 강의 내용(받아쓰기):\n${recent || '(없음)'}${about ? `\n\n특히 이 문장에 대한 질문: "${about.text}"` : ''}\n\n질문: ${q}`;
+    try { l.answer = (await callModel([{ role: 'system', content: ASK_SYS }, { role: 'user', content: user }], null, 'low')).trim(); }
+    catch (e) { l.answer = '⚠️ 답변을 받지 못했어요: ' + e.message; l.answerFailed = true; }
+    save(); refreshLine(l); renderStars();
+  }
+  function askFromInput() { const v = $('memoInput').value; if (!v.trim()) { toast('질문을 적어 주세요.'); $('memoInput').focus(); return; } $('memoInput').value = ''; ask(v); }
+
   // =====================================================================
   // 교재 기반 보정 (gpt-6-luna)
   // =====================================================================
   let corrQueue = [], corrTimer = null, corrBusy = false;
   function queueCorrection(l) {
-    if (!cfg.correct || !apiKey || l.memo) return;
+    if (!cfg.correct || !apiKey || l.memo || l.qa) return;
     corrQueue.push(l.id);
     if (corrQueue.length >= 3) runCorrection();
     else { clearTimeout(corrTimer); corrTimer = setTimeout(runCorrection, 12000); }
@@ -764,7 +806,7 @@
   async function fixOldLines() {
     if (!apiKey) { toast('먼저 API 키를 넣어 주세요.'); return; }
     if (!mainDoc()) { toast('먼저 교재 PDF를 올려 주세요.'); return; }
-    const todo = state.lines.filter(l => !l.memo && !l.checked && l.text);
+    const todo = state.lines.filter(l => !l.memo && !l.qa && !l.checked && l.text);
     if (!todo.length) { toast('보정할 문장이 없어요.'); return; }
     const info = $('fixOldInfo');
     for (let i = 0; i < todo.length; i += 12) {
@@ -806,7 +848,7 @@
   }
   function lineEl(l) {
     const row = document.createElement('div');
-    row.className = 'line' + (l.starred ? ' starred' : '') + (l.memo ? ' memo' : '');
+    row.className = 'line' + (l.starred ? ' starred' : '') + (l.memo ? ' memo' : '') + (l.qa ? ' qa' : '');
     row.dataset.id = l.id;
     const t = document.createElement('div'); t.className = 't'; t.textContent = fmt(l.t);
     const p = document.createElement('div'); p.className = 'p' + (l.page ? '' : ' none') + (l.docName ? ' extra' : ''); p.textContent = pageLabel(l);
@@ -817,7 +859,16 @@
     x.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); x.blur(); } };
     const s = document.createElement('div'); s.className = 's'; s.textContent = '★'; s.title = '중요 표시';
     s.onclick = () => { l.starred = !l.starred; row.classList.toggle('starred', l.starred); save(); renderStars(); };
-    row.append(t, p, x, s);
+    const qb = document.createElement('div'); qb.className = 'q'; qb.textContent = '?'; qb.title = '이 부분 질문하기';
+    qb.onclick = () => { const v = prompt('이 부분에서 뭐가 궁금해요?', '이게 무슨 뜻이야?'); if (v) ask(v, l); };
+    row.append(t, p, x, s, l.qa ? document.createElement('div') : qb);
+    if (l.qa) {
+      const a = document.createElement('div'); a.className = 'ans' + (l.answer === null || l.answer === undefined ? ' wait' : '');
+      a.textContent = l.answer == null ? '답변 중…' : l.answer;
+      if (l.answer && l.page) { const sm = document.createElement('span'); sm.className = 'src'; sm.textContent = `근거: ${pageLabel(l)} + 방금 강의 내용`; a.append(sm); }
+      if (l.answerFailed) { a.style.cursor = 'pointer'; a.title = '눌러서 다시 묻기'; a.onclick = () => { l.answer = null; l.answerFailed = false; refreshLine(l); answer(l); }; }
+      row.append(a);
+    }
     if (l.supp) {
       const sp = document.createElement('div'); sp.className = 'supp';
       sp.innerHTML = `<b>📖 교재 보완${l.supp.page ? ' · p.' + l.supp.page : ''}</b> `;
@@ -866,13 +917,16 @@
     const ref = (l) => `${fmt(l.t)}${l.page ? ', ' + pageLabel(l) : ''}`;
     md += `\n## ★ 강조된 내용\n\n` + (stars.length ? stars.map(l => `- ${l.text} (${ref(l)})`).join('\n') : '- (없음)');
     md += `\n\n## 📝 내 메모\n\n` + (memos.length ? memos.map(l => `- ${l.text} (${ref(l)})`).join('\n') : '- (없음)');
+    const qas = lines.filter(l => l.qa);
+    if (qas.length) md += `\n\n## ❓ 내 질문\n\n` + qas.map(l => `- Q. ${l.text} (${ref(l)})\n  - A. ${(l.answer || '').replace(/\n+/g, ' / ')}`).join('\n');
     md += `\n\n## 받아쓰기 전문\n`;
     let last;
     for (const l of lines) {
       const key = (l.docName || '') + (l.page || '');
       if (key !== last) { md += `\n### ${l.page ? pageLabel(l) : '자료 없이'}\n\n`; last = key; }
-      const mark = l.memo ? '📝 ' : l.starred ? '★ ' : '';
+      const mark = l.qa ? '❓ ' : l.memo ? '📝 ' : l.starred ? '★ ' : '';
       md += `- [${fmt(l.t)}] ${mark}${l.text}\n`;
+      if (l.qa && l.answer) md += `  - 답: ${l.answer.replace(/\n+/g, ' / ')}\n`;
       if (l.supp) md += `  - 📖 교재 보완${l.supp.page ? ' p.' + l.supp.page : ''}: ${l.supp.text}\n`;
     }
     return md;
@@ -914,10 +968,11 @@
 - 받아쓰기·내 메모·★강조·교재 보완 내용에서 확인되는 것만 쓴다. 원본에 없는 내용은 만들지 않는다.
 - 받아쓰기 오인식으로 보이는 단어는 교재 용어로 바로잡아 쓴다. 잡담·쉬는 시간 안내는 뺀다.
 - ★강조와 내 메모는 반드시 반영한다.
+- (내 질문)과 그 답은 관련 개념 아래에 한 단계 들여쓴 글머리로 "Q. 질문 → 답 요약" 형태로 [[gray:...]] 처리해 넣는다. 답에 "(교재 밖 설명)"이 붙은 내용은 그 표시를 유지한다.
 - 출력은 노트 본문만. 페이지 제목(#)은 쓰지 않는다. 앞뒤 설명 문장 금지.`;
   function notionInput() {
     const lines = state.lines.filter(l => l.text);
-    const body = lines.map(l => `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${l.memo ? ' (내 메모)' : ''}${l.starred ? ' ★' : ''} ${l.text}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`).join('\n');
+    const body = lines.map(l => `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${l.memo ? ' (내 메모)' : ''}${l.qa ? ' (내 질문)' : ''}${l.starred ? ' ★' : ''} ${l.text}${l.qa && l.answer ? `  → 답: ${l.answer.replace(/\n+/g, ' / ')}` : ''}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`).join('\n');
     return `수업 제목: ${state.title || '-'}\n날짜: ${state.date}\n교재: ${state.pdfName || '-'}\n교재 주요 용어: ${glossary(40).join(', ')}\n\n받아쓰기:\n${body}`;
   }
   function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -1044,7 +1099,8 @@
   $('btnStart').onclick = () => running ? stopAll() : startAll();
   $('btnPause').onclick = togglePause;
   $('btnMemo').onclick = addMemo;
-  $('memoInput').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) addMemo(); };
+  $('memoInput').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (e.shiftKey || e.ctrlKey || e.metaKey) askFromInput(); else addMemo(); } };
+  $('btnAsk').onclick = askFromInput;
   $('btnAddPdf').onclick = () => $('pdfFile').click();
   $('pdfFile').onchange = (e) => { const fs = [...e.target.files]; if (fs.length) addFiles(fs); e.target.value = ''; };
   $('pdfWrap').ondragover = (e) => e.preventDefault();
