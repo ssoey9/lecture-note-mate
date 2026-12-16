@@ -242,6 +242,7 @@
     <div class="row">
       <button class="sm" id="btnFixOld">교재로 다시 보정하기</button>
       <button class="sm" id="btnCopyRaw">받아쓰기 원문 복사</button>
+      <button class="sm" id="btnNotionLast">마지막 노션 정리 다시 복사</button>
     </div>
     <div class="help" id="fixOldInfo">보정 전 원래 문장은 따로 보관돼서 언제든 볼 수 있어요.</div>
 
@@ -1044,8 +1045,9 @@
     for (const p of [page, page - 1, page + 1]) { const t = d.pageTexts[p]; if (t) parts.push(`[${d.role === 'main' ? '교재' : d.name} p.${p}] ${t.slice(0, p === page ? 2200 : 900)}`); }
     return parts.join('\n');
   }
-  async function callModel(input, schema, effort = 'none') {
+  async function callModel(input, schema, effort = 'none', maxOut) {
     const body = { model: TEXT_MODEL, reasoning: { effort }, input };
+    if (maxOut) body.max_output_tokens = maxOut;
     if (schema) body.text = { format: { type: 'json_schema', name: schema.name, schema: schema.schema, strict: true } };
     const r = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
@@ -1254,40 +1256,109 @@
   }
 
   // ---------- 노션 V1.1 ----------
-  const NOTION_SYS = `너는 강의 받아쓰기를 개인 복습용 노션 학습 노트로 정리한다. 아래 "노션 정리 양식 V1.1"을 정확히 따른다.
+  // ---------- 긴 수업용: 구간별로 빠짐없이 정리한 뒤 합치기 ----------
+  const CHUNK_SYS = `너는 강의 받아쓰기의 한 구간을 개인 복습용 노션 학습 노트로 정리한다. 이 구간은 긴 수업의 일부다.
+목표: 이 구간에서 다룬 내용을 **빠짐없이** 정리한다. 요약하느라 개념·예시·설명·주의점을 버리지 않는다. 대신 문장은 간결한 명사형 종결로.
 
-구성 (이 순서 그대로):
-1) 맨 위: 개념 정의 한두 줄 — 인용 + 볼드:  > **...**
-2) ### 1. 핵심 개념  — 주제별 #### 소제목, 그 아래 글머리 기호(-)와 2칸 들여쓰기로 계층 정리
-3) ### 2. 동작 과정  — 흐름·순서를 번호 목록으로, 중요 포인트는 노란 콜아웃
-4) ### 3. 코드 및 실습 — 수업에 나온 코드/명령어만 \`\`\`python (명령어는 \`\`\`bash) 코드 블록. 수업에 코드가 없으면 이 절에 "- (수업 중 코드 없음)"만 적는다
-5) --- (구분선)
-6) 마지막 줄: > **한 줄 정리: ...**
+출력 형식 (세 부분, 표시 줄 그대로):
+@@개념
+#### 주제 이름
+- 핵심 내용 (핵심 용어는 [[red:용어]])
+  - [[gray:보충 설명·예시]]
+(이 구간의 주제마다 #### 하나씩. 강사가 설명한 순서대로)
+@@과정
+(이 구간에 나온 흐름·절차가 있으면 "#### 무엇의 흐름" 아래 번호 목록. 없으면 비움)
+@@코드
+(이 구간에 나온 코드·명령어가 있으면 \`\`\`python / \`\`\`bash 코드 블록. 없으면 비움)
 
-서식 표기 (반드시 이 표기만 사용):
-- 핵심 개념 빨간 글씨: [[red:텍스트]]
-- 보충 설명: 한 단계 더 들여쓴 글머리 + [[gray:텍스트]]
-- 중요 내용 노란 콜아웃: 줄 단독으로 ":::yellow" 로 시작, 내용(글머리 가능), 줄 단독 ":::" 로 끝
-- 주의 사항 빨간 콜아웃: ":::red" ... ":::"
-- 비교는 마크다운 표 (| a | b |)
-- 볼드는 **텍스트**
+서식 표기:
+- 핵심 개념 빨간 글씨 [[red:텍스트]], 보충 설명은 한 단계 더 들여쓴 글머리 + [[gray:텍스트]]
+- 중요 내용은 ":::yellow" 줄 … ":::" 줄, 주의 사항은 ":::red" … ":::"
+- 비교는 마크다운 표, 볼드는 **텍스트**
 
-원칙:
-- 문장은 간결한 명사형 종결(이해에 설명이 필요하면 자연스러운 문장 허용). 핵심 위주로 짧게.
-- 받아쓰기·내 메모·★강조·교재 보완 내용에서 확인되는 것만 쓴다. 원본에 없는 내용은 만들지 않는다.
-- 받아쓰기 오인식으로 보이는 단어는 교재 용어로 바로잡아 쓴다. 잡담·쉬는 시간 안내는 뺀다.
-- ★강조와 내 메모는 반드시 반영한다.
-- (내 질문)과 그 답은 관련 개념 아래에 한 단계 들여쓴 글머리로 "Q. 질문 → 답 요약" 형태로 [[gray:...]] 처리해 넣는다. 답에 "(교재 밖 설명)"이 붙은 내용은 그 표시를 유지한다.
-- 받아쓰기에 [캡처 n] 표시가 있으면 그 캡처가 이미지로 함께 주어진다. 내용을 이해하는 데 쓰고, 노트에서 그 캡처가 들어가야 할 자리에 "[캡처 n]"만 단독 한 줄로 적는다(설명 이미지로 그대로 붙여짐).
-- 출력은 노트 본문만. 페이지 제목(#)은 쓰지 않는다. 앞뒤 설명 문장 금지.`;
-  let notionImgs = [];   // [{n, id}]
-  function notionInput() {
-    const lines = state.lines.filter(l => l.text || l.img);
-    notionImgs = []; lines.forEach(l => { if (l.img && notionImgs.length < 8) notionImgs.push({ n: notionImgs.length + 1, id: l.img, line: l.id }); });
-    const tag = (l) => { const m = notionImgs.find(x => x.line === l.id); return m ? ` [캡처 ${m.n}]` : ''; };
-    const body = lines.map(l => `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${tag(l)}${l.memo ? ' (내 메모)' : ''}${l.qa ? ' (내 질문)' : ''}${l.starred ? ' ★' : ''} ${l.text}${l.qa && l.answer ? `  → 답: ${l.answer.replace(/\n+/g, ' / ')}` : ''}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`).join('\n');
-    return `수업 제목: ${state.title || '-'}\n날짜: ${state.date}\n교재: ${state.pdfName || '-'}\n교재 주요 용어: ${glossary(40).join(', ')}\n\n받아쓰기:\n${body}`;
+규칙:
+- 받아쓰기·내 메모·★강조·교재 보완에서 확인되는 것만 쓴다. 원본에 없는 내용은 만들지 않는다.
+- 오인식으로 보이는 단어는 교재 용어로 바로잡는다. 잡담·쉬는 시간 안내·출석 안내는 뺀다.
+- ★강조는 노란 콜아웃이나 볼드로 반드시 반영, 내 메모도 반드시 반영.
+- (내 질문)과 답은 관련 주제 아래 "  - [[gray:Q. 질문 → 답 요약]]"으로. "(교재 밖 설명)" 표시는 유지.
+- [캡처 n] 표시가 있으면 그 캡처가 들어갈 자리에 "[캡처 n]"만 단독 한 줄로.
+- 앞뒤 설명 문장 없이 위 형식만 출력.`;
+  const FINAL_SYS = `너는 긴 강의를 구간별로 정리한 노트 전체를 보고, 맨 위와 맨 아래에 들어갈 두 줄만 쓴다.
+출력 형식 (정확히 두 줄):
+TOP: (이 수업 전체를 아우르는 개념 정의 한두 문장, 간결하게)
+END: (한 줄 정리, 수업 전체 핵심을 한 문장으로)`;
+
+  function lineForModel(l) {
+    const m = notionImgs.find(x => x.line === l.id);
+    return `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${m ? ` [캡처 ${m.n}]` : ''}${l.memo ? ' (내 메모)' : ''}${l.qa ? ' (내 질문)' : ''}${l.starred ? ' ★' : ''} ${l.text}${l.qa && l.answer ? `  → 답: ${l.answer.replace(/\n+/g, ' / ')}` : ''}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`;
   }
+  function makeChunks(lines, maxChars = 11000) {
+    const out = []; let cur = [], size = 0;
+    for (const l of lines) {
+      const t = lineForModel(l); const len = t.length + 1;
+      // 너무 길어지면 자르되, 가능하면 쪽이 바뀌는 지점에서 자름
+      const pageBreak = cur.length && (l.page !== cur[cur.length - 1].page || l.docId !== cur[cur.length - 1].docId);
+      if (cur.length && (size + len > maxChars * 1.25 || (size > maxChars && pageBreak))) { out.push(cur); cur = []; size = 0; }
+      cur.push(l); size += len;
+    }
+    if (cur.length) out.push(cur);
+    return out;
+  }
+  function splitParts(md) {
+    const res = { 개념: '', 과정: '', 코드: '' };
+    let key = '개념';
+    for (const line of md.replace(/\r/g, '').split('\n')) {
+      const m = line.match(/^@@\s*(개념|과정|코드)\s*$/);
+      if (m) { key = m[1]; continue; }
+      res[key] += line + '\n';
+    }
+    for (const k in res) res[k] = res[k].trim();
+    return res;
+  }
+  async function pool(items, n, fn) {
+    const out = new Array(items.length); let i = 0;
+    await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } }));
+    return out;
+  }
+  async function buildNotionNote(progress) {
+    const lines = state.lines.filter(l => l.text || l.img);
+    notionImgs = []; lines.forEach(l => { if (l.img && notionImgs.length < 12) notionImgs.push({ n: notionImgs.length + 1, id: l.img, line: l.id }); });
+    for (const im of notionImgs) im.data = await imgData(im.id);
+    const chunks = makeChunks(lines);
+    const head = `수업 제목: ${state.title || '-'}\n날짜: ${state.date}\n교재: ${state.pdfName || '-'}\n교재 주요 용어: ${glossary(40).join(', ')}`;
+    let doneN = 0; progress(0, chunks.length);
+    const parts = await pool(chunks, 3, async (ch, k) => {
+      const body = `${head}\n\n[전체 ${chunks.length}구간 중 ${k + 1}구간 · ${fmt(ch[0].t)}~${fmt(ch[ch.length - 1].t)}]\n받아쓰기:\n${ch.map(lineForModel).join('\n')}`;
+      const imgs = notionImgs.filter(im => im.data && ch.some(l => l.id === im.line));
+      const content = imgs.length ? [{ type: 'input_text', text: body }, ...imgs.flatMap(im => [{ type: 'input_text', text: `[캡처 ${im.n}]` }, { type: 'input_image', image_url: im.data }])] : body;
+      let md;
+      for (let tries = 0; ; tries++) {
+        try { md = await callModel([{ role: 'system', content: CHUNK_SYS }, { role: 'user', content }], null, 'low', 16000); break; }
+        catch (e) { if (tries >= 2) throw e; await new Promise(r => setTimeout(r, 1500 * (tries + 1))); }
+      }
+      progress(++doneN, chunks.length);
+      return splitParts(md);
+    });
+    const concepts = parts.map(p => p.개념).filter(Boolean).join('\n\n');
+    const flows = parts.map(p => p.과정).filter(Boolean).join('\n\n');
+    const codes = parts.map(p => p.코드).filter(Boolean).join('\n\n');
+    // 맨 위 개념 정의와 한 줄 정리만 한 번 더 (본문은 줄이지 않음)
+    let top = '', end = '';
+    try {
+      const fin = await callModel([{ role: 'system', content: FINAL_SYS }, { role: 'user', content: `${head}\n\n${concepts.replace(/^\s*-.*$/gm, '').replace(/\n{2,}/g, '\n').slice(0, 6000)}` }], null, 'low', 1500);
+      top = (fin.match(/TOP:\s*(.+)/) || [])[1] || ''; end = (fin.match(/END:\s*(.+)/) || [])[1] || '';
+    } catch (e) {}
+    return [
+      top ? `> **${top.trim()}**` : '',
+      '### 1. 핵심 개념', concepts || '- (내용 없음)',
+      '### 2. 동작 과정', flows || '- (수업 중 따로 정리할 흐름 없음)',
+      '### 3. 코드 및 실습', codes || '- (수업 중 코드 없음)',
+      '---',
+      end ? `> **한 줄 정리: ${end.trim().replace(/^한 줄 정리:\s*/, '')}**` : ''
+    ].filter(Boolean).join('\n\n');
+  }
+
+  let notionImgs = [];   // [{n, id}]
   function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
   function inlineHtml(s) {
     return esc(s)
@@ -1340,14 +1411,13 @@
   function copyNotion() {
     if (!state.lines.length) { toast('아직 받아쓴 내용이 없어요.'); return; }
     if (!apiKey) { copyRaw(); toast('API 키가 없어서 원문으로 복사했어요. ⚙에서 키를 넣으면 노션 양식으로 정리돼요.', 4000); return; }
-    toast('노션 양식으로 정리 중… (보통 20~60초)', 60000);
     $('btnCopy').disabled = true; $('btnCopy').textContent = '정리 중…';
+    toast('노션 양식으로 정리 중… 긴 수업은 구간별로 나눠서 빠짐없이 정리해요.', 120000);
     const job = (async () => {
-      const text = notionInput();
-      const parts = [{ type: 'input_text', text }];
-      for (const im of notionImgs) { const d = await imgData(im.id); im.data = d; if (d) { parts.push({ type: 'input_text', text: `[캡처 ${im.n}]` }); parts.push({ type: 'input_image', image_url: d }); } }
-      const md = await callModel([{ role: 'system', content: NOTION_SYS }, { role: 'user', content: notionImgs.length ? parts : text }], null, 'low');
-      notionResult = md.trim(); return notionResult;
+      const md = await buildNotionNote((d, n) => { $('btnCopy').textContent = n > 1 ? `정리 중 ${d}/${n}` : '정리 중…'; });
+      notionResult = md.trim();
+      try { localStorage.setItem('lecture-mate-notion-last', JSON.stringify({ md: notionResult, at: Date.now(), title: state.title })); } catch (e) {}
+      return notionResult;
     })();
     const done = () => { $('btnCopy').disabled = false; $('btnCopy').textContent = '노션용 복사'; };
     // 클릭 직후 클립보드 자리를 잡아 두고, 결과가 오면 채움 (시간이 오래 걸려도 복사되도록)
@@ -1449,6 +1519,12 @@
   $('btnKeyShow').onclick = () => { const i = $('apiKey'); i.type = i.type === 'password' ? 'text' : 'password'; $('btnKeyShow').textContent = i.type === 'password' ? '보기' : '숨기기'; };
   $('btnFixOld').onclick = () => { apiKey = $('apiKey').value.trim() || apiKey; fixOldLines(); };
   $('btnCopyRaw').onclick = copyRaw;
+  $('btnNotionLast').onclick = () => {
+    let last = null; try { last = JSON.parse(localStorage.getItem('lecture-mate-notion-last') || 'null'); } catch (e) {}
+    if (!last) { toast('아직 노션 정리를 만든 적이 없어요.'); return; }
+    notionResult = last.md; $('settingsBg').classList.remove('show');
+    $('notionOut').value = toPlain(last.md); $('notionBg').classList.add('show');
+  };
   $('btnNotionCopy').onclick = async () => { const md = notionResult; if (await copyText(toPlain(md), toHtml(md))) toast('복사했어요. 노션에 붙여넣으세요.'); };
   $('btnNotionClose').onclick = () => $('notionBg').classList.remove('show');
   $('title').oninput = (e) => { state.title = e.target.value; save(); };
