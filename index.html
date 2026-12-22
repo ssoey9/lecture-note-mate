@@ -48,6 +48,12 @@
   .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   .panel-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 14px; flex-wrap: wrap; }
   .panel-head .hint { font-weight: 400; color: var(--sub); font-size: 12px; }
+  #flowBar { border-bottom: 1px solid var(--line); font-size: 13px; flex-shrink: 0; }
+  #flowNow { display: block; width: 100%; text-align: left; border: 0; background: var(--fix-soft); border-radius: 0; padding: 6px 12px; font-size: 13px; cursor: pointer; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #flowList { max-height: 230px; overflow: auto; padding: 2px 12px 8px; }
+  .flow-item { padding: 6px 0; border-bottom: 1px dashed var(--line); cursor: pointer; }
+  .flow-item b { font-weight: 600; } .flow-item .tm { color: var(--sub); font-size: 12px; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .flow-item ul { margin: 2px 0 0 18px; padding: 0; color: var(--sub); font-size: 12px; }
 
   /* 자료 */
   #tabs { display: flex; gap: 4px; padding: 8px 10px 0; border-bottom: 1px solid var(--line); overflow-x: auto; align-items: flex-end; }
@@ -80,6 +86,8 @@
   .line .s { color: #ccc; cursor: pointer; text-align: center; user-select: none; }
   .line.starred { background: var(--star-soft); }
   .line.starred .s { color: var(--star); }
+  .line .why, #starList .why { color: #8a6200; font-size: 12px; }
+  .line .why { grid-column: 3 / 4; margin-top: -2px; }
   .line.memo { background: var(--memo-soft); }
   .line.memo .x::before { content: "내 메모 · "; color: var(--memo); font-weight: 600; }
   .line.memo .x:empty::after { content: "🖼 캡처"; color: var(--sub); }
@@ -189,6 +197,7 @@
   <div class="right">
     <section class="panel">
       <div class="panel-head">실시간 받아쓰기 <span class="hint">문장 클릭: 수정 · ★: 중요 · <u style="text-decoration:none;border-bottom:2px solid var(--fix)">밑줄</u>: 교재로 고친 단어</span></div>
+      <div id="flowBar" hidden><button id="flowNow" title="수업 흐름 펼치기 · 주제를 누르면 그 부분으로 이동"></button><div id="flowList" hidden></div></div>
       <div id="transcript"></div>
       <div id="interim"></div>
       <div class="memo-bar">
@@ -201,7 +210,7 @@
     <section class="panel">
       <div class="panel-head">★ 중요 표시 <span class="hint" id="starCount">0개</span></div>
       <div id="starList"></div>
-      <div class="kw">자동 ★ 키워드 <input type="text" id="keywords"></div>
+      <div class="kw" title="AI 판단이 켜져 있으면 이 단어들은 참고 신호로만 쓰고, 꺼져 있으면 이 단어가 들릴 때 ★가 붙어요">강조 단어 <input type="text" id="keywords"></div>
     </section>
   </div>
 </main>
@@ -237,6 +246,9 @@
 
     <label class="check"><input type="checkbox" id="optCorrect"> 받아쓴 문장을 교재 내용으로 자동 보정 (gpt-6-luna)</label>
     <label class="check"><input type="checkbox" id="optAuto"> 교재 페이지 자동 추적</label>
+    <label class="check"><input type="checkbox" id="optFlow"> 수업 흐름 자동 정리 + 중요 문장 AI 판단 (2~3분마다)</label>
+    <div class="help" id="kbInfo">-</div>
+    <div class="help">올린 자료 전체와 오늘·지난 수업 기록에서 관련 내용을 찾아 보정·질문 답변·노션 정리에 함께 써요.</div>
 
     <label>지금까지 기록</label>
     <div class="row">
@@ -279,9 +291,10 @@
   let state = {
     title: '', date: today(), keywords: DEFAULT_KEYWORDS,
     lines: [],          // {id, t, page, docId?, docName?, text, starred, memo, raw?, fixes?, supp?, checked?}
-    elapsed: 0, pdfName: '', split: 55
+    elapsed: 0, pdfName: '', split: 55,
+    sid: '', flow: null   // sid: 이 수업의 검색 색인 번호 · flow: {topics:[{t,title,points}], terms, uptoT}
   };
-  let cfg = { engine: 'openai', delay: 'low', correct: true, auto: true, sens: 2 };
+  let cfg = { engine: 'openai', delay: 'low', correct: true, auto: true, sens: 2, flow: true };
   const SENS = { 1: { gain: 1, th: 0.012 }, 2: { gain: 2, th: 0.006 }, 3: { gain: 3.5, th: 0.003 } };
   let apiKey = '';
   let running = false, paused = false, startedAt = 0, timer = null;
@@ -306,10 +319,15 @@
 
   const idb = {
     db: null,
-    open() { return new Promise((res) => { try { const r = indexedDB.open('lecture-mate', 2); r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' }); if (!db.objectStoreNames.contains('images')) db.createObjectStore('images', { keyPath: 'id' }); }; r.onsuccess = () => { this.db = r.result; this.db.onversionchange = () => this.db.close(); res(); }; r.onerror = () => res(); r.onblocked = () => { toast('강의 필기 메이트가 다른 탭에도 열려 있어요. 다른 탭을 닫고 새로고침해 주세요.', 6000); res(); }; } catch (e) { res(); } }); },
+    open() { return new Promise((res) => { try { const r = indexedDB.open('lecture-mate', 3); r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' }); if (!db.objectStoreNames.contains('images')) db.createObjectStore('images', { keyPath: 'id' }); if (!db.objectStoreNames.contains('kb')) db.createObjectStore('kb', { keyPath: 'id' }); }; r.onsuccess = () => { this.db = r.result; this.db.onversionchange = () => this.db.close(); res(); }; r.onerror = () => res(); r.onblocked = () => { toast('강의 필기 메이트가 다른 탭에도 열려 있어요. 다른 탭을 닫고 새로고침해 주세요.', 6000); res(); }; } catch (e) { res(); } }); },
     putImg(o) { return new Promise((res) => { if (!this.db) return res(); const r = this.db.transaction('images', 'readwrite').objectStore('images').put(o); r.onsuccess = r.onerror = () => res(); }); },
     getImg(id) { return new Promise((res) => { if (!this.db) return res(null); const r = this.db.transaction('images', 'readonly').objectStore('images').get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); }); },
     clearImgs() { return new Promise((res) => { if (!this.db) return res(); const r = this.db.transaction('images', 'readwrite').objectStore('images').clear(); r.onsuccess = r.onerror = () => res(); }); },
+    kreq(mode, fn, dflt) { return new Promise((res) => { if (!this.db) return res(dflt); try { const r = fn(this.db.transaction('kb', mode).objectStore('kb')); r.onsuccess = () => res(r.result === undefined ? dflt : r.result); r.onerror = () => res(dflt); } catch (e) { res(dflt); } }); },
+    kput(o) { return this.kreq('readwrite', s => s.put(o)); },
+    kget(id) { return this.kreq('readonly', s => s.get(id), null); },
+    kdel(id) { return this.kreq('readwrite', s => s.delete(id)); },
+    kall() { return this.kreq('readonly', s => s.getAll(), []); },
     tx(mode) { return this.db.transaction('files', mode).objectStore('files'); },
     put(o) { return new Promise((res) => { if (!this.db) return res(); const r = this.tx('readwrite').put(o); r.onsuccess = r.onerror = () => res(); }); },
     del(id) { return new Promise((res) => { if (!this.db) return res(); const r = this.tx('readwrite').delete(id); r.onsuccess = r.onerror = () => res(); }); },
@@ -429,6 +447,7 @@
     d.df = {};
     for (const set of d.pageTokens) if (set) for (const w of set) d.df[w] = (d.df[w] || 0) + 1;
     d.textReady = true; d._outline = null;
+    indexDoc(d);
     if (d.role === 'main' && stt && stt.ws) stt.pushKeywords();
   }
   async function extractText(d) {
@@ -459,7 +478,7 @@
 
   async function closeDoc(d) {
     if (!confirm(`"${d.name}" 탭을 닫을까요?`)) return;
-    docs.splice(docs.indexOf(d), 1); await idb.del(d.id);
+    docs.splice(docs.indexOf(d), 1); await idb.del(d.id); dropDocIndex(d);
     if (d.role === 'main' && docs.length) { docs[0].role = 'main'; persistRole(docs[0]); state.pdfName = docs[0].name; save(); }
     renderTabs(); await showDoc(docs[0] || null);
   }
@@ -620,9 +639,12 @@
     if (recent.length < 2) return;
     locBusy = true; locLines = 0; locLast = Date.now();
     try {
+      let hint = '';
+      try { const h = await kbSearch(recent.map(l => l.text).join(' '), { m: { match: r => r.docId === d.id, k: 4 } }); const ps = [...new Set(h.m.map(x => x.c.p))]; if (ps.length) hint = `\n자료 전체 검색으로 찾은 후보 쪽(참고): ${ps.map(p => 'p' + p).join(', ')}`; } catch (e) {}
+      const ft = flowText(false);
       const out = JSON.parse(await callModel([
         { role: 'system', content: `강의 교재의 페이지별 앞부분 목록이다. 학생이 받아쓴 최근 강의 내용(음성 인식이라 오타·한글 발음 표기 많음, 예: "랭체인"=LangChain, "인보크"=invoke)을 보고 강사가 지금 설명 중인 페이지 번호를 고른다. 내용이 어느 페이지와도 맞지 않거나 잡담이면 현재 페이지와 confidence "low".\n\n${outline(d)}` },
-        { role: 'user', content: `현재 보고 있는 페이지: p${d.page}\n최근 강의 내용:\n${recent.map(l => '- ' + l.text).join('\n')}` }
+        { role: 'user', content: `현재 보고 있는 페이지: p${d.page}${hint}${ft ? '\n' + ft.split('\n')[0] : ''}\n최근 강의 내용:\n${recent.map(l => '- ' + l.text).join('\n')}` }
       ], LOC_SCHEMA));
       const pg = Math.min(Math.max(1, out.page | 0), d.numPages);
       if (Date.now() < autoHoldUntil || pg === d.page) { locPrev = null; return; }
@@ -646,6 +668,196 @@
     b.classList.add('on'); b.textContent = '🎯 자동 페이지 켜짐' + (lastAuto ? ` · 방금 ${lastAuto}` : '');
   }
   setInterval(updateAutoBtn, 5000);
+
+
+  // =====================================================================
+  // 검색 색인(RAG) — 자료 전체 · 오늘 수업 · 지난 수업
+  // 의미 검색(임베딩)을 쓰고, 모델을 쓸 수 없으면 단어 검색으로 동작
+  // =====================================================================
+  const EMB_MODELS = ['text-embedding-3-small', 'text-embedding-3-large'];
+  const EMB_DIM = 256;
+  let embIdx = 0, embOk = false;
+  const kb = new Map();            // id → {id, kind:'doc'|'ses', chunks:[{text, p?|t?}], vecs:[Float32Array], model, ...}
+  let kbLoadedResolve; const kbLoaded = new Promise(r => kbLoadedResolve = r);
+  const sesId = () => 'ses:' + state.sid;
+  async function embed(texts) {
+    if (!apiKey || !texts.length) return null;
+    while (embIdx < EMB_MODELS.length) {
+      const model = EMB_MODELS[embIdx]; let r, j;
+      try {
+        r = await fetch('https://api.openai.com/v1/embeddings', { method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, input: texts.map(t => (t || '').slice(0, 2000) || '-'), dimensions: EMB_DIM }) });
+        j = await r.json().catch(() => ({}));
+      } catch (e) { return null; }
+      if (r.ok && j.data) { embOk = true; return { model, vecs: j.data.slice().sort((a, b) => a.index - b.index).map(d => Float32Array.from(d.embedding)) }; }
+      const msg = ((j.error && j.error.message) || '').toLowerCase();
+      if (r.status === 403 || r.status === 404 || /does not have access|not found|does not exist|not supported|unsupported/.test(msg)) { embIdx++; continue; }   // 이 키로 못 쓰는 모델 → 다음 모델
+      return null;                                                              // 일시적인 오류 → 이번만 단어 검색
+    }
+    embOk = false; return null;
+  }
+  const vecFull = (r, n) => { for (let i = 0; i < n; i++) if (!r.vecs[i]) return false; return true; };
+  async function embedInto(r, from) {
+    for (let i = from; i < r.chunks.length; i += 64) {
+      const e = await embed(r.chunks.slice(i, i + 64).map(c => c.text));
+      if (!e) return false;
+      if (r.model !== e.model) { if (i > 0) { r.vecs = []; r.model = e.model; return embedInto(r, 0); } r.vecs = []; r.model = e.model; }
+      e.vecs.forEach((v, k) => r.vecs[i + k] = v);
+    }
+    return true;
+  }
+  function splitText(t, size = 600, over = 100) { const out = []; for (let i = 0; i < t.length; i += size - over) { out.push(t.slice(i, i + size)); if (i + size >= t.length) break; } return out; }
+  async function indexDoc(d) {
+    await idbReady;
+    const chunks = [];
+    d.pageTexts.forEach((t, p) => { if (p && t && t.length > 20) for (const s of splitText(t)) if (chunks.length < 2500) chunks.push({ p, text: s }); });
+    const id = 'doc:' + d.id;
+    let r = await idb.kget(id);
+    if (!r || r.chunks.length !== chunks.length || (chunks[0] && r.chunks[0].text !== chunks[0].text)) r = { id, kind: 'doc', docId: d.id, chunks, vecs: [], model: '' };
+    if (!docs.includes(d)) return;
+    kb.set(id, r);
+    if (apiKey && chunks.length && !(r.model && vecFull(r, chunks.length))) { r.vecs = []; r.model = ''; if (await embedInto(r, 0) && kb.get(id) === r) await idb.kput(r); }
+    kbStatus();
+  }
+  function dropDocIndex(d) { kb.delete('doc:' + d.id); idb.kdel('doc:' + d.id); }
+  function sesRec() {
+    let r = kb.get(sesId());
+    if (!r) { r = { id: sesId(), kind: 'ses', chunks: [], vecs: [], model: '', uptoT: -1, at: Date.now() }; kb.set(r.id, r); }
+    r.title = state.title; r.date = state.date; return r;
+  }
+  const lineForIndex = (l) => `${l.memo ? '(내 메모) ' : l.qa ? '(질문) ' : ''}${l.text}${l.qa && l.answer && !l.answerFailed ? ' → ' + l.answer.replace(/\n+/g, ' ').slice(0, 300) : ''}`;
+  let idxBusy = false;
+  async function indexSession(final) {
+    await kbLoaded;
+    if (idxBusy) return;
+    const r = sesRec();
+    const fresh = state.lines.filter(l => l.text && l.t > r.uptoT);
+    const take = final ? fresh : fresh.slice(0, -4);        // 방금 문장은 교재 보정이 끝난 뒤에 넣음
+    if (take.length < (final ? 1 : 8)) return;
+    idxBusy = true;
+    try {
+      const from = r.chunks.length; let cur = [], size = 0;
+      const flush = () => { if (!cur.length) return; r.chunks.push({ t: cur[0].t, text: cur.map(lineForIndex).join(' ') }); cur = []; size = 0; };
+      for (const l of take) { cur.push(l); size += l.text.length + (l.answer ? Math.min(300, l.answer.length) : 0); if (size >= 400) flush(); }
+      flush(); r.uptoT = take[take.length - 1].t;
+      if (apiKey) { if (r.model && vecFull(r, from)) await embedInto(r, from); else { r.vecs = []; r.model = ''; await embedInto(r, 0); } }
+      if (kb.get(r.id) === r) await idb.kput(r);
+    } catch (e) {} finally { idxBusy = false; }
+  }
+  const tokCache = new WeakMap();
+  const ctoks = (c) => { let s = tokCache.get(c); if (!s) { s = new Set(tokens(c.text)); tokCache.set(c, s); } return s; };
+  // groups: {이름: {match(rec), skip?(rec, chunk), k?}} → {이름: [{rec, c, score}]}
+  async function kbSearch(query, groups) {
+    await kbLoaded;
+    const q = (query || '').replace(/\s+/g, ' ').trim().slice(0, 1500); const out = {};
+    const by = {}; let anyVec = false;
+    for (const g in groups) { out[g] = []; by[g] = [...kb.values()].filter(r => r.chunks.length && groups[g].match(r)); if (by[g].some(r => r.model && r.vecs.length)) anyVec = true; }
+    if (!q) return out;
+    let qv = null, qm = '';
+    if (anyVec) { const e = await embed([q]); if (e) { qv = e.vecs[0]; qm = e.model; } }
+    const qt = new Set(tokens(q)); const qWords = [...qt].filter(w => w[0] !== '§').length;
+    for (const g in groups) {
+      const recs = by[g], skip = groups[g].skip, hits = [];
+      if (qv && recs.every(r => r.model === qm && r.vecs.length)) {
+        for (const r of recs) r.chunks.forEach((c, i) => { const v = r.vecs[i]; if (!v || (skip && skip(r, c))) return; let s = 0; for (let j = 0; j < v.length; j++) s += v[j] * qv[j]; if (s >= 0.25) hits.push({ rec: r, c, score: s }); });
+      } else if (qt.size) {
+        const cand = [], df = new Map(); let N = 0;
+        for (const r of recs) for (const c of r.chunks) { N++; if (skip && skip(r, c)) continue; const s = ctoks(c); let any = false; for (const w of qt) if (s.has(w)) { df.set(w, (df.get(w) || 0) + 1); any = true; } if (any) cand.push({ rec: r, c }); }
+        for (const h of cand) { const s = ctoks(h.c); let sc = 0, words = 0; for (const w of qt) if (s.has(w)) { sc += Math.log(1 + N / df.get(w)); if (w[0] !== '§') words++; } if (words >= Math.min(2, qWords)) { h.score = sc; hits.push(h); } }
+      }
+      hits.sort((a, b) => b.score - a.score); out[g] = hits.slice(0, groups[g].k || 4);
+    }
+    return out;
+  }
+  function hitLabel(h) {
+    const r = h.rec, c = h.c;
+    if (r.kind === 'doc') { const d = docs.find(x => x.id === r.docId); return `[${!d || d.role === 'main' ? '교재' : d.name} p.${c.p}] ${c.text}`; }
+    return r.id === sesId() ? `[오늘 수업 ${fmt(c.t)}쯤] ${c.text}` : `[지난 수업 ${r.date || ''} ${r.title || ''} ${fmt(c.t)}쯤] ${c.text}`;
+  }
+  async function loadKb() {
+    await idbReady;
+    try {
+      const recs = await idb.kall();
+      const ses = recs.filter(r => r.kind === 'ses').sort((a, b) => (b.at || 0) - (a.at || 0));
+      ses.slice(0, 20).forEach(r => { if (!kb.has(r.id)) kb.set(r.id, r); });
+      ses.slice(20).forEach(r => idb.kdel(r.id));                     // 지난 수업은 최근 20회까지만 보관
+    } catch (e) {}
+    kbLoadedResolve();
+  }
+  function kbStatus() {
+    const el = $('kbInfo'); if (!el) return;
+    const docN = [...kb.values()].filter(r => r.kind === 'doc').reduce((n, r) => n + r.chunks.length, 0);
+    const past = [...kb.values()].filter(r => r.kind === 'ses' && r.id !== sesId() && r.chunks.length).length;
+    const mode = !apiKey ? 'API 키가 없어 단어 검색으로 동작해요' : embOk ? `의미 검색 사용 중 (${EMB_MODELS[embIdx]})` : embIdx >= EMB_MODELS.length ? '이 키로는 의미 검색 모델을 쓸 수 없어 단어 검색으로 동작해요' : '자료를 올리면 의미 검색을 준비해요';
+    el.textContent = `${mode} · 자료 조각 ${docN}개 · 검색되는 지난 수업 ${past}회`;
+  }
+
+  // ---------- 수업 흐름 (2~3분마다 지금 주제·요점 갱신) ----------
+  const FLOW_SCHEMA = { name: 'flow', schema: { type: 'object', additionalProperties: false, required: ['same_topic', 'topic', 'points', 'terms', 'important'], properties: { important: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'why'], properties: { id: { type: 'string' }, why: { type: 'string' } } } }, same_topic: { type: 'boolean' }, topic: { type: 'string' }, points: { type: 'array', items: { type: 'string' } }, terms: { type: 'array', items: { type: 'string' } } } } };
+  const FLOW_SYS = `너는 수업을 실시간으로 따라가며 흐름을 정리하는 조교다. 지금까지의 주제 목록, 현재 주제의 요점, 새로 받아쓴 문장들을 받는다.
+- 새 문장들이 현재 주제의 연장이면 same_topic=true. topic은 현재 주제 이름(더 정확한 이름이 있으면 다듬어도 됨), points는 현재 주제 요점 전체를 새 내용까지 합쳐 다시 쓴다.
+- 새 주제로 넘어갔으면 same_topic=false. topic은 새 주제 이름(20자 이내), points는 새 주제의 요점.
+- points는 최대 5개, 각 60자 이내, 명사형 종결. 무엇인지·왜 쓰는지·어떻게 하는지가 드러나게.
+- 받아쓰기는 음성 인식이라 오타가 있으니 교재 용어로 해석한다. (내 메모)는 학생이 직접 적은 것이라 요점에 반영한다.
+- 잡담·쉬는 시간 안내뿐이면 same_topic=true로 두고 기존 topic과 points를 그대로 돌려준다.
+- terms: 새 문장에 나온 핵심 용어(교재 표기), 최대 6개.
+- important: 새 문장 중 이 수업 내용에서 **진짜 중요한 문장**만 고른다. 한 번에 0~3개, 없으면 빈 배열. id는 문장 앞의 #뒤 값, why는 왜 중요한지 30자 이내.
+  고르는 기준: ① 핵심 개념의 정의·원리이거나 교재에서 제목·정의로 다루는 내용 ② 뒤의 내용이 이 위에 쌓이는 기초 ③ 강사가 반복하거나 오래 설명하거나 흔한 실수·주의점으로 짚은 내용 ④ 시험·과제·실무에 실제로 쓰인다고 한 내용 ⑤ 학생이 메모하거나 질문한 지점의 핵심 설명.
+  (강조 단어) 표시는 "중요·시험" 같은 말이 들렸다는 참고일 뿐이다. "이건 안 중요해요", "시험 일정은 나중에" 같은 문장은 고르지 않는다. 잡담·진행 안내·예고만 하는 문장, (내 메모)·(내 질문) 줄은 고르지 않는다.
+- 원문에 없는 내용은 만들지 않는다.`;
+  let flowBusy = false, flowLast = 0;
+  function flowState() { if (!state.flow || !Array.isArray(state.flow.topics)) state.flow = { topics: [], terms: [], uptoT: -1 }; return state.flow; }
+  const flowFresh = () => { const f = flowState(); return state.lines.filter(l => l.text && l.t > f.uptoT); };
+  async function updateFlow(force) {
+    if (!apiKey || cfg.flow === false || flowBusy) return;
+    const f = flowState(), fresh = flowFresh();
+    if (!fresh.length) return;
+    if (!force && (fresh.length < 6 || (Date.now() - flowLast < 150000 && fresh.length < 30))) return;
+    const batch = fresh.slice(0, 70);
+    flowBusy = true; flowLast = Date.now(); renderFlow();
+    let ok = false;
+    try {
+      const cur = f.topics[f.topics.length - 1];
+      const user = `수업 제목: ${state.title || '-'}\n교재 주요 용어: ${glossary(30).join(', ') || '-'}\n\n지금까지 주제: ${f.topics.map((t, i) => `${i + 1}. ${t.title}`).join(' / ') || '(없음 — 첫 주제)'}\n현재 주제: ${cur ? cur.title : '(없음)'}\n현재 주제 요점:\n${cur && cur.points.length ? cur.points.map(p => '- ' + p).join('\n') : '(없음)'}${(() => { const lp = [...batch].reverse().find(l => l.page); const c = lp ? pageContext(lp.docId, lp.page) : ''; return c ? '\n\n강의 자료(이 구간의 쪽):\n' + c.slice(0, 2600) : ''; })()}\n\n새로 받아쓴 문장:\n${batch.map(l => `#${l.id} [${fmt(l.t)}]${l.memo ? ' (내 메모)' : l.qa ? ' (내 질문)' : ''}${l.kw ? ' (강조 단어)' : ''} ${l.text}`).join('\n')}`;
+      const o = JSON.parse(await callModel([{ role: 'system', content: FLOW_SYS }, { role: 'user', content: user }], FLOW_SCHEMA, 'low', 3000));
+      if (state.flow !== f) return;                                   // 그 사이 새 수업을 시작함
+      const pts = (o.points || []).map(s => String(s).trim()).filter(Boolean).slice(0, 5), title = String(o.topic || '').trim().slice(0, 40);
+      if (title) { if (o.same_topic && cur) { cur.title = title; if (pts.length) cur.points = pts; } else f.topics.push({ t: batch[0].t, title, points: pts }); }
+      f.terms = [...new Set([...(o.terms || []).map(s => String(s).trim()).filter(Boolean), ...f.terms])].slice(0, 30);
+      for (const im of (o.important || []).slice(0, 4)) {
+        const l = batch.find(x => x.id === String(im.id).replace(/^#/, '')); if (!l || l.memo || l.qa) continue;
+        l.ai = true; l.why = String(im.why || '').trim().slice(0, 60); l.starred = true; refreshLine(l);
+      }
+      renderStars();
+      f.uptoT = batch[batch.length - 1].t; save(); ok = true;
+    } catch (e) {} finally { flowBusy = false; renderFlow(); }
+    if (ok && fresh.length > batch.length) setTimeout(() => updateFlow(true), 800);   // 밀린 기록 이어서 정리
+  }
+  function flowText(full) {
+    const f = state.flow; if (!f || !f.topics || !f.topics.length) return '';
+    if (full) return f.topics.map((t, i) => `${i + 1}. [${fmt(t.t)}] ${t.title}${t.points.length ? '\n' + t.points.map(p => '   - ' + p).join('\n') : ''}`).join('\n').slice(-4500);
+    const cur = f.topics[f.topics.length - 1];
+    return `지금 주제: ${cur.title}${cur.points.length ? ' (' + cur.points.slice(0, 3).join(' / ') + ')' : ''}\n앞에서 다룬 주제: ${f.topics.slice(0, -1).slice(-8).map(t => t.title).join(', ') || '-'}\n수업에서 나온 용어: ${f.terms.slice(0, 15).join(', ') || '-'}`;
+  }
+  let flowOpen = false;
+  function renderFlow() {
+    const bar = $('flowBar'), f = flowState(), n = f.topics.length, behind = flowFresh().length;
+    const can = !!apiKey && cfg.flow !== false;
+    bar.hidden = !n && !(can && behind >= 10);
+    if (bar.hidden) return;
+    $('flowNow').textContent = n ? `📍 지금 주제: ${f.topics[n - 1].title} · 주제 ${n}개 ${flowOpen ? '▴' : '▾'}${flowBusy ? ' · 정리 중…' : ''}` : (flowBusy ? '📍 수업 흐름 정리 중…' : `📍 지금까지 기록으로 수업 흐름 정리하기 (${behind}줄)`);
+    const list = $('flowList'); list.hidden = !flowOpen || !n; list.innerHTML = '';
+    if (list.hidden) return;
+    f.topics.forEach(t => {
+      const it = document.createElement('div'); it.className = 'flow-item';
+      const tm = document.createElement('span'); tm.className = 'tm'; tm.textContent = fmt(t.t);
+      const b = document.createElement('b'); b.textContent = t.title; it.append(tm, b);
+      if (t.points.length) { const ul = document.createElement('ul'); t.points.forEach(p => { const li = document.createElement('li'); li.textContent = p; ul.appendChild(li); }); it.appendChild(ul); }
+      it.onclick = () => { const l = state.lines.find(x => x.t >= t.t); const el = l && document.querySelector(`.line[data-id="${l.id}"]`); if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+      list.appendChild(it);
+    });
+    if (can && behind >= 6 && !running && !flowBusy) { const b = document.createElement('button'); b.className = 'sm'; b.style.marginTop = '6px'; b.textContent = `↻ 아직 정리 안 된 ${behind}줄 반영하기`; b.onclick = (e) => { e.stopPropagation(); updateFlow(true); }; list.appendChild(b); }
+  }
+  setInterval(() => { if (running && !paused) { updateFlow(); indexSession(); } }, 30000);
 
   // ---------- 교재 용어 (음성 인식 힌트) ----------
   function glossary(limit = 60) {
@@ -911,6 +1123,7 @@
     if (recog) { const r = recog; recog = null; try { r.stop(); } catch (e) {} }
     stopMeter(); srState('마이크 꺼짐');
     clearInterval(timer); tick(); setStatus(); save();
+    updateFlow(true); indexSession(true);
   }
   function togglePause() {
     if (!running) return;
@@ -938,7 +1151,8 @@
 
   function addSpeech(text, t) {
     const kws = keywordList();
-    const l = { id: uid(), t: t !== undefined ? t : Math.max(0, now() - 2), ...curRef(), text, starred: kws.some(k => text.includes(k)), memo: false };
+    const l = { id: uid(), t: t !== undefined ? t : Math.max(0, now() - 2), ...curRef(), text, starred: false, memo: false };
+    if (kws.some(k => text.includes(k))) { if (apiKey && cfg.flow !== false) l.kw = true; else l.starred = true; }   // AI가 켜져 있으면 강조 단어는 참고만 하고 내용으로 판단
     state.lines.push(l); save(); appendLine(l);
     queueCorrection(l);
     trackPage(); locLines++; if (locLines >= 4) aiLocate();
@@ -999,6 +1213,8 @@
 - 먼저 강의 자료(교재 페이지)와 방금 강의 내용에 근거해 답한다.
 - 교재·강의에 없는 일반 지식으로 보충했다면 그 줄 끝에 "(교재 밖 설명)"을 붙인다.
 - 강의 내용이 받아쓰기라 오인식이 있을 수 있으니 교재 용어로 해석한다.
+- 자료의 다른 쪽, 오늘 수업 앞부분, 지난 수업에서 찾은 내용이 함께 주어지면 그것도 근거로 쓰고, 어디서 나온 내용인지 "(p.12)", "(오늘 00:12쯤)", "(지난 수업 12/16)"처럼 짧게 밝힌다. 질문과 관계없으면 무시한다.
+- 수업 흐름이 주어지면 지금 주제가 앞에서 배운 것과 어떻게 이어지는지 한 줄로 짚어 준다(관련 있을 때만).
 - 확실하지 않으면 모른다고 말하고, 수업에서 확인할 점을 한 줄로 알려 준다.`;
   async function ask(question, about) {
     const q = (question || '').trim();
@@ -1020,7 +1236,21 @@
     const q = l.text; const ref = l;
     const recent = state.lines.filter(x => !x.qa && x.text && x.t <= l.t + 1).slice(-25).map(x => `[${fmt(x.t)}] ${x.text}`).join('\n');
     const ctx = pageContext(ref.docId, ref.page);
-    const user = `수업 제목: ${state.title || '-'}\n\n강의 자료:\n${ctx || '(열려 있는 자료 없음)'}\n\n방금 강의 내용(받아쓰기):\n${recent || '(없음)'}${about ? `\n\n특히 이 문장에 대한 질문: "${about.text}"` : ''}\n\n질문: ${q}`;
+    let found = '';
+    try {
+      await Promise.race([indexSession(), new Promise(r => setTimeout(r, 6000))]);     // 오늘 기록 중 아직 색인 안 된 부분 먼저 반영
+      const rl = state.lines.filter(x => !x.qa && x.text && x.t <= l.t + 1).slice(-25); const cutT = rl.length ? rl[0].t : 0;
+      const rd = docById(ref.docId);
+      const h = await kbSearch(q + (about ? ' ' + about.text : ''), {
+        doc: { match: r => r.kind === 'doc', skip: (r, c) => !!rd && r.docId === rd.id && !!ref.page && Math.abs(c.p - ref.page) <= 1, k: 4 },
+        today: { match: r => r.id === sesId(), skip: (r, c) => c.t >= cutT - 20, k: 3 },
+        past: { match: r => r.kind === 'ses' && r.id !== sesId(), k: 3 } });
+      if (h.doc.length) found += `\n\n자료의 다른 쪽·다른 자료에서 찾은 관련 내용:\n${h.doc.map(hitLabel).join('\n')}`;
+      if (h.today.length) found += `\n\n오늘 수업 앞부분에서 찾은 관련 내용:\n${h.today.map(hitLabel).join('\n')}`;
+      if (h.past.length) found += `\n\n지난 수업에서 찾은 관련 내용:\n${h.past.map(hitLabel).join('\n')}`;
+    } catch (e) {}
+    const ft = flowText(true);
+    const user = `수업 제목: ${state.title || '-'}${ft ? `\n\n수업 흐름(지금까지 주제와 요점, 마지막이 지금 주제):\n${ft}` : ''}\n\n강의 자료(지금 보는 쪽):\n${ctx || '(열려 있는 자료 없음)'}${found}\n\n방금 강의 내용(받아쓰기):\n${recent || '(없음)'}${about ? `\n\n특히 이 문장에 대한 질문: "${about.text}"` : ''}\n\n질문: ${q}`;
     const pic = (l.img || l.askImg) ? await imgData(l.img || l.askImg) : null;
     const content = pic ? [{ type: 'input_text', text: user + '\n\n(첨부한 캡처 이미지에 대한 질문일 수 있음)' }, { type: 'input_image', image_url: pic }] : user;
     try { l.answer = (await callModel([{ role: 'system', content: ASK_SYS }, { role: 'user', content }], null, 'low')).trim(); }
@@ -1067,6 +1297,7 @@
 - fixes에는 실제로 바꾼 것만 {from: 원래 받아쓴 말, to: 고친 말}로 적는다. to는 text 안에 그대로 들어 있어야 한다.
 - supplement: 문장 내용이 잘려 있거나 부족한데, 교재에 그 부분을 직접 보완하는 내용이 있을 때만 교재 표현을 짧게(한 문장, 80자 이내) 적는다. 교재에 없는 내용은 절대 지어내지 않는다. 없으면 null.
 - supp_page: supplement의 근거 페이지 번호, 없으면 null.
+- "자료 전체에서 찾은 관련 내용"과 "수업 흐름"이 주어지면 용어를 바로잡는 근거로만 쓴다. supplement는 "강의 자료"로 주어진 현재 쪽 주변 내용으로만 쓴다.
 - 잡담·쉬는 시간 안내 등 강의와 무관한 문장은 그대로 두고 fixes는 비운다.
 - 입력의 모든 id를 같은 순서로 돌려준다.`;
   async function runCorrection(ids) {
@@ -1085,7 +1316,10 @@
         const sent = g.map(l => ({ id: l.id, text: l.raw || l.text }));
         const before = new Map(g.map(l => [l.id, l.text]));
         g.forEach(l => markChecking(l, true));
-        const user = `수업 제목: ${state.title || '-'}\n교재 주요 용어: ${terms || '(없음)'}\n\n강의 자료:\n${ctx || '(현재 페이지 자료 없음 — 용어 목록과 문맥만으로 판단)'}\n\n받아쓴 문장(JSON):\n${JSON.stringify(sent)}`;
+        let more = '';
+        try { const gd = docById(g[0].docId); const h = await kbSearch(sent.map(x => x.text).join(' '), { doc: { match: r => r.kind === 'doc', skip: (r, c) => !!gd && r.docId === gd.id && !!g[0].page && Math.abs(c.p - g[0].page) <= 1, k: 3 } }); if (h.doc.length) more = `\n\n자료 전체에서 찾은 관련 내용(다른 쪽):\n${h.doc.map(hitLabel).join('\n')}`; } catch (e) {}
+        const ft = flowText(false);
+        const user = `수업 제목: ${state.title || '-'}\n교재 주요 용어: ${terms || '(없음)'}${ft ? '\n\n수업 흐름:\n' + ft : ''}\n\n강의 자료:\n${ctx || '(현재 페이지 자료 없음 — 용어 목록과 문맥만으로 판단)'}${more}\n\n받아쓴 문장(JSON):\n${JSON.stringify(sent)}`;
         let out;
         try { out = JSON.parse(await callModel([{ role: 'system', content: CORR_SYS }, { role: 'user', content: user }], CORR_SCHEMA)); }
         catch (e) { g.forEach(l => markChecking(l, false)); warn('교재 보정 오류: ' + e.message); continue; }
@@ -1154,6 +1388,7 @@
   function lineEl(l) {
     const row = document.createElement('div');
     row.className = 'line' + (l.starred ? ' starred' : '') + (l.memo ? ' memo' : '') + (l.qa ? ' qa' : '');
+    const whyEl = l.ai && l.why ? Object.assign(document.createElement('div'), { className: 'why', textContent: '💡 ' + l.why, hidden: !l.starred }) : null;
     row.dataset.id = l.id;
     const t = document.createElement('div'); t.className = 't'; t.textContent = fmt(l.t);
     const p = document.createElement('div'); p.className = 'p' + (l.page ? '' : ' none') + (l.docName ? ' extra' : ''); p.textContent = pageLabel(l);
@@ -1163,10 +1398,11 @@
     x.onblur = () => { const v = x.textContent.trim(); if (v !== l.text) { if (!l.raw) l.raw = l.text; l.text = v; save(); renderStars(); } };
     x.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); x.blur(); } };
     const s = document.createElement('div'); s.className = 's'; s.textContent = '★'; s.title = '중요 표시';
-    s.onclick = () => { l.starred = !l.starred; row.classList.toggle('starred', l.starred); save(); renderStars(); };
+    s.onclick = () => { l.starred = !l.starred; row.classList.toggle('starred', l.starred); if (whyEl) whyEl.hidden = !l.starred; save(); renderStars(); };
     const qb = document.createElement('div'); qb.className = 'q'; qb.textContent = '?'; qb.title = '이 부분 질문하기';
     qb.onclick = () => { const v = prompt('이 부분에서 뭐가 궁금해요?', '이게 무슨 뜻이야?'); if (v) ask(v, l); };
     row.append(t, p, x, s, l.qa ? document.createElement('div') : qb);
+    if (whyEl) row.append(whyEl);
     if (l.img) {
       const sh = document.createElement('div'); sh.className = 'shot'; const im = document.createElement('img'); im.alt = '캡처';
       imgData(l.img).then(d => { if (d) im.src = d; else sh.textContent = '(캡처 이미지를 찾을 수 없어요)'; });
@@ -1202,12 +1438,13 @@
   function renderStars() {
     const list = $('starList'); const stars = state.lines.filter(l => l.starred);
     $('starCount').textContent = `${stars.length}개`;
-    if (!stars.length) { list.innerHTML = '<div class="empty" style="padding:10px">강조 키워드가 들리거나 ★를 누르면 여기에 모여요.</div>'; return; }
+    if (!stars.length) { list.innerHTML = '<div class="empty" style="padding:10px">수업 내용에서 중요한 문장을 AI가 골라 주거나, 직접 ★를 누르면 여기에 모여요.</div>'; return; }
     list.innerHTML = '';
     for (const l of stars) {
       const d = document.createElement('div'); d.className = 'item';
       const sm = document.createElement('small'); sm.textContent = fmt(l.t) + (l.page ? ` · ${pageLabel(l)}` : '');
       d.append(sm, document.createTextNode(l.text));
+      if (l.ai && l.why) { const w = document.createElement('span'); w.className = 'why'; w.textContent = ' 💡 ' + l.why; d.append(w); }
       d.onclick = () => { const el = document.querySelector(`.line[data-id="${l.id}"]`); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
       list.appendChild(d);
     }
@@ -1226,7 +1463,8 @@
     const extras = docs.filter(d => d.role !== 'main').map(d => d.name);
     if (extras.length) md += `- 추가 자료: ${extras.join(', ')}\n`;
     const ref = (l) => `${fmt(l.t)}${l.page ? ', ' + pageLabel(l) : ''}`;
-    md += `\n## ★ 강조된 내용\n\n` + (stars.length ? stars.map(l => `- ${l.text} (${ref(l)})`).join('\n') : '- (없음)');
+    if (state.flow && state.flow.topics && state.flow.topics.length) md += `\n## 🧭 수업 흐름\n\n` + state.flow.topics.map(t => `- **${t.title}** (${fmt(t.t)})${t.points.map(p => '\n  - ' + p).join('')}`).join('\n') + '\n';
+    md += `\n## ★ 강조된 내용\n\n` + (stars.length ? stars.map(l => `- ${l.text} (${ref(l)})${l.ai && l.why ? ' — ' + l.why : ''}`).join('\n') : '- (없음)');
     md += `\n\n## 📝 내 메모\n\n` + (memos.length ? memos.map(l => `- ${l.text} (${ref(l)})`).join('\n') : '- (없음)');
     const qas = lines.filter(l => l.qa);
     if (qas.length) md += `\n\n## ❓ 내 질문\n\n` + qas.map(l => `- Q. ${l.text} (${ref(l)})\n  - A. ${(l.answer || '').replace(/\n+/g, ' / ')}`).join('\n');
@@ -1263,6 +1501,7 @@
 출력 형식 (세 부분, 표시 줄 그대로):
 @@개념
 #### 주제 이름
+- **한마디로:** 이 주제가 무엇인지 쉬운 말 한 문장
 - 핵심 내용 (핵심 용어는 [[red:용어]])
   - [[gray:보충 설명·예시]]
 (이 구간의 주제마다 #### 하나씩. 강사가 설명한 순서대로)
@@ -1276,10 +1515,18 @@
 - 중요 내용은 ":::yellow" 줄 … ":::" 줄, 주의 사항은 ":::red" … ":::"
 - 비교는 마크다운 표, 볼드는 **텍스트**
 
+이해하기 쉽게 쓰는 법:
+- 주제마다 "무엇인지 → 왜 쓰는지 → 어떻게 하는지 → 예시·주의점" 순서로 배열한다. 단, 원본에서 확인되는 항목만 쓰고 없는 항목은 건너뛴다.
+- 강사가 든 비유·예시·"왜냐하면" 설명은 이해의 핵심이므로 버리지 않고 해당 내용 바로 아래 [[gray:…]]로 붙인다.
+- 내 메모는 내가 이해한 방식이다. 따로 모으지 말고 그 주제의 설명 안에 내 표현을 살려 녹인다. 메모가 의문·헷갈림이면 그 지점을 풀어 주는 설명(원본에 있을 때만)을 바로 옆에 둔다.
+- 앞에서 배운 내용과 이어지는 지점이 원본에 드러나면 "  - [[gray:앞의 ○○와 연결: …]]" 한 줄로 짚는다.
+- "수업 전체 흐름"이 주어지면 주제 이름을 그 흐름의 이름과 맞추고, 이 구간 시간대에 속한 주제만 정리한다. 다른 구간에서 다룬 주제는 다시 정의하지 않는다.
+- "교재 참고"가 주어지면 용어 표기와 정의를 확인하는 데만 쓴다. 수업에서 다루지 않은 교재 내용을 새로 추가하지 않는다.
+
 규칙:
 - 받아쓰기·내 메모·★강조·교재 보완에서 확인되는 것만 쓴다. 원본에 없는 내용은 만들지 않는다.
 - 오인식으로 보이는 단어는 교재 용어로 바로잡는다. 잡담·쉬는 시간 안내·출석 안내는 뺀다.
-- ★강조는 노란 콜아웃이나 볼드로 반드시 반영, 내 메모도 반드시 반영.
+- ★강조는 노란 콜아웃이나 볼드로 반드시 반영하고, "중요한 이유"가 붙어 있으면 왜 중요한지도 한 줄로 함께 적는다. 내 메모도 반드시 반영.
 - (내 질문)과 답은 관련 주제 아래 "  - [[gray:Q. 질문 → 답 요약]]"으로. "(교재 밖 설명)" 표시는 유지.
 - [캡처 n] 표시가 있으면 그 캡처가 들어갈 자리에 "[캡처 n]"만 단독 한 줄로.
 - 앞뒤 설명 문장 없이 위 형식만 출력.`;
@@ -1290,7 +1537,7 @@ END: (한 줄 정리, 수업 전체 핵심을 한 문장으로)`;
 
   function lineForModel(l) {
     const m = notionImgs.find(x => x.line === l.id);
-    return `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${m ? ` [캡처 ${m.n}]` : ''}${l.memo ? ' (내 메모)' : ''}${l.qa ? ' (내 질문)' : ''}${l.starred ? ' ★' : ''} ${l.text}${l.qa && l.answer ? `  → 답: ${l.answer.replace(/\n+/g, ' / ')}` : ''}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`;
+    return `[${fmt(l.t)}${l.page ? ' ' + pageLabel(l) : ''}]${m ? ` [캡처 ${m.n}]` : ''}${l.memo ? ' (내 메모)' : ''}${l.qa ? ' (내 질문)' : ''}${l.starred ? ' ★' + (l.ai && l.why ? `(중요한 이유: ${l.why})` : '') : ''} ${l.text}${l.qa && l.answer ? `  → 답: ${l.answer.replace(/\n+/g, ' / ')}` : ''}${l.supp ? `  (교재 보완 p.${l.supp.page}: ${l.supp.text})` : ''}`;
   }
   function makeChunks(lines, maxChars = 11000) {
     const out = []; let cur = [], size = 0;
@@ -1327,8 +1574,12 @@ END: (한 줄 정리, 수업 전체 핵심을 한 문장으로)`;
     const chunks = makeChunks(lines);
     const head = `수업 제목: ${state.title || '-'}\n날짜: ${state.date}\n교재: ${state.pdfName || '-'}\n교재 주요 용어: ${glossary(40).join(', ')}`;
     let doneN = 0; progress(0, chunks.length);
+    const fl = state.flow && state.flow.topics && state.flow.topics.length >= 2 ? state.flow : null;
+    const flowHead = fl ? `\n\n수업 전체 흐름(주제 순서${flowFresh().length > 10 ? ', 뒷부분은 아직 정리 전' : ''}):\n${fl.topics.map((t, i) => `${i + 1}. [${fmt(t.t)}~] ${t.title}`).join('\n')}` : '';
     const parts = await pool(chunks, 3, async (ch, k) => {
-      const body = `${head}\n\n[전체 ${chunks.length}구간 중 ${k + 1}구간 · ${fmt(ch[0].t)}~${fmt(ch[ch.length - 1].t)}]\n받아쓰기:\n${ch.map(lineForModel).join('\n')}`;
+      let refs = '';
+      try { const h = await kbSearch(ch.filter(l => !l.qa).map(l => l.text).join(' '), { doc: { match: r => r.kind === 'doc', k: 4 } }); if (h.doc.length) refs = `\n\n교재 참고(용어·정의 확인용):\n${h.doc.map(hitLabel).join('\n')}`; } catch (e) {}
+      const body = `${head}${flowHead}\n\n[전체 ${chunks.length}구간 중 ${k + 1}구간 · ${fmt(ch[0].t)}~${fmt(ch[ch.length - 1].t)}]\n받아쓰기:\n${ch.map(lineForModel).join('\n')}${refs}`;
       const imgs = notionImgs.filter(im => im.data && ch.some(l => l.id === im.line));
       const content = imgs.length ? [{ type: 'input_text', text: body }, ...imgs.flatMap(im => [{ type: 'input_text', text: `[캡처 ${im.n}]` }, { type: 'input_image', image_url: im.data }])] : body;
       let md;
@@ -1453,24 +1704,28 @@ END: (한 줄 정리, 수업 전체 핵심을 한 문장으로)`;
   async function clearAll() {
     if (state.lines.length && !confirm('지금 필기를 지우고 새 수업을 시작할까요?\n(저장하지 않은 내용은 사라져요)')) return;
     if (running) stopAll();
-    if (docs.length && confirm('열어 둔 자료(PDF) 탭도 모두 닫을까요?\n취소를 누르면 자료는 그대로 둬요.')) { for (const d of docs.splice(0)) await idb.del(d.id); showDoc(null); }
+    try { await Promise.race([indexSession(true), new Promise(r => setTimeout(r, 8000))]); } catch (e) {}     // 지난 수업으로 검색되도록 보관
+    if (docs.length && confirm('열어 둔 자료(PDF) 탭도 모두 닫을까요?\n취소를 누르면 자료는 그대로 둬요.')) { for (const d of docs.splice(0)) { await idb.del(d.id); dropDocIndex(d); } showDoc(null); }
     await idb.clearImgs(); imgCache.clear(); setPending(null);
-    state = { title: '', date: today(), keywords: state.keywords, lines: [], elapsed: 0, pdfName: mainDoc() ? mainDoc().name : '', split: state.split };
-    $('title').value = ''; $('date').value = state.date; tick(); save(); render();
+    state = { title: '', date: today(), keywords: state.keywords, lines: [], elapsed: 0, pdfName: mainDoc() ? mainDoc().name : '', split: state.split, sid: uid(), flow: null };
+    flowOpen = false;
+    $('title').value = ''; $('date').value = state.date; tick(); save(); render(); renderFlow();
   }
 
   // ---------- 설정 ----------
   function openSettings() {
     $('apiKey').value = apiKey; $('engineSel').value = cfg.engine; $('delaySel').value = cfg.delay; $('sensSel').value = String(cfg.sens || 2);
-    $('optCorrect').checked = cfg.correct; $('optAuto').checked = cfg.auto;
+    $('optCorrect').checked = cfg.correct; $('optAuto').checked = cfg.auto; $('optFlow').checked = cfg.flow !== false; kbStatus();
     $('settingsBg').classList.add('show');
   }
   function closeSettings() {
     const k = $('apiKey').value.trim();
-    if (k !== apiKey) { apiKey = k; sttIdx = 0; cfg.sttIdx = 0; try { k ? localStorage.setItem(KEY_STORE, k) : localStorage.removeItem(KEY_STORE); } catch (e) {} }
+    const keyChanged = k !== apiKey;
+    if (keyChanged) { apiKey = k; sttIdx = 0; cfg.sttIdx = 0; embIdx = 0; embOk = false; try { k ? localStorage.setItem(KEY_STORE, k) : localStorage.removeItem(KEY_STORE); } catch (e) {} }
     const engineChanged = cfg.engine !== $('engineSel').value;
-    cfg.engine = $('engineSel').value; cfg.delay = $('delaySel').value; cfg.sens = +$('sensSel').value; if (stt && stt.gain) stt.gain.gain.value = SENS[cfg.sens].gain; cfg.correct = $('optCorrect').checked; cfg.auto = $('optAuto').checked;
-    saveCfg(); updateEngine(); updateAutoBtn();
+    cfg.engine = $('engineSel').value; cfg.delay = $('delaySel').value; cfg.sens = +$('sensSel').value; if (stt && stt.gain) stt.gain.gain.value = SENS[cfg.sens].gain; cfg.correct = $('optCorrect').checked; cfg.auto = $('optAuto').checked; cfg.flow = $('optFlow').checked;
+    saveCfg(); updateEngine(); updateAutoBtn(); renderFlow();
+    if (keyChanged && apiKey) docs.forEach(d => { if (d.textReady) indexDoc(d); });
     $('settingsBg').classList.remove('show');
     if (running && engineChanged) { toast('엔진을 바꿨어요. 받아쓰기를 다시 시작할게요.'); stopAll(); startAll(); }
     else if (stt && stt.ws) stt.pushKeywords();
@@ -1510,6 +1765,7 @@ END: (한 줄 정리, 수업 전체 핵심을 한 문장으로)`;
     else cfg.auto = false;
     saveCfg(); updateAutoBtn();
   };
+  $('flowNow').onclick = () => { if (!flowState().topics.length) { updateFlow(true); return; } flowOpen = !flowOpen; renderFlow(); };
   $('btnCopy').onclick = copyNotion;
   $('btnSave').onclick = saveMd;
   $('btnClear').onclick = clearAll;
@@ -1545,15 +1801,18 @@ END: (한 줄 정리, 수업 전체 핵심을 한 문장으로)`;
   sttIdx = Math.min(Math.max(0, cfg.sttIdx | 0), STT_MODELS.length - 1);
   try { apiKey = localStorage.getItem(KEY_STORE) || ''; } catch (e) {}
   if (!state.split) state.split = 55;
+  if (!state.sid) { state.sid = uid(); save(); }
+  loadKb();
   applySplit();
   $('title').value = state.title; $('date').value = state.date; $('keywords').value = state.keywords;
-  tick(); setStatus(); render(); updateEngine(); updateAutoBtn();
+  tick(); setStatus(); render(); updateEngine(); updateAutoBtn(); renderFlow();
   if (state.lines.length) toast(`이전 필기 ${state.lines.length}줄을 불러왔어요.`);
   (async () => {
     await idbReady;
     const recs = (await idb.all()).sort((a, b) => a.added - b.added);
     for (const r of recs) { try { await loadDoc(r); } catch (e) {} }
     if (docs.length && !docs.some(d => d.role === 'main')) docs[0].role = 'main';
+    for (const r of await idb.kall()) if (r.kind === 'doc' && !docs.some(d => d.id === r.docId)) idb.kdel(r.id);   // 닫힌 자료의 색인 정리
     renderTabs();
     if (docs.length) await showDoc(mainDoc());
     else if (state.pdfName) $('pdfEmpty').innerHTML = `이전에 연 교재: <b>${esc(state.pdfName)}</b><br>"＋ 자료 추가"로 한 번만 다시 올려 주세요. 다음부터는 자동으로 열려요.`;
