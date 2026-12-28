@@ -1016,10 +1016,17 @@
         }
         case 'conversation.item.input_audio_transcription.completed': {
           const s = this.items[ev.item_id]; if (!s) break;
-          s.text = (ev.transcript || '').trim(); s.done = true; this.drain(); break;
+          s.text = (ev.transcript || '').trim(); s.done = true; if (s.text) this.trFails = 0; this.drain(); break;
         }
         case 'conversation.item.input_audio_transcription.failed': {
-          const s = this.items[ev.item_id]; if (s) { s.text = ''; s.done = true; this.drain(); } break;
+          const s = this.items[ev.item_id]; if (s) { s.text = ''; s.done = true; this.drain(); }
+          // 받아쓰기 결과가 계속 실패하면 이유를 보여 주고 크롬 인식으로 넘어감 (조용히 빈 화면으로 두지 않기)
+          const msg = (ev.error && (ev.error.message || ev.error.code)) || '이유를 받지 못했어요';
+          this.trFails = (this.trFails || 0) + 1;
+          if (this.denied(msg)) break;
+          if (this.trFails >= 3) { this.trFails = 0; this.fails = 99; this.fail('OpenAI 받아쓰기 실패: ' + msg); }
+          else warn('OpenAI 받아쓰기 실패: ' + msg);
+          break;
         }
         case 'error': {
           const msg = (ev.error && ev.error.message) || '';
